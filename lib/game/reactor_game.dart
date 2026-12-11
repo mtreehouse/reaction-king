@@ -54,7 +54,9 @@ class GameConfig {
 
 /// 단계별 시간(초). 원본 게임의 타이머 값을 따른다.
 class Timing {
-  static const intro = 2.0; // "라운드 n / N" + 모드 소개
+  /// 모드 설명 화면. 시간이 지나도 넘어가지 않고, 누군가 아무 곳이나 눌러야 시작한다.
+  /// 앞 라운드에서 누르던 손가락에 바로 넘어가지 않도록 이 시간 동안은 터치를 받지 않는다.
+  static const introTapDelay = 0.6;
   static const ready = 1.2; // 문제가 나오기 전 대기 (원본 STATE_START)
   static const result = 2.0; // 누군가 누른 뒤 결과 표시
   static const roundEnd = 1.8; // 모드가 끝나고 다음 모드로 넘어가기 전
@@ -70,7 +72,7 @@ const lossShouts = ['아차!', '이런!', '아이고!', '다음엔 잘할 거야
 /// 게임 진행 (원본 4 Player Reactor 방식):
 ///
 /// 1. [GameConfig.modes]를 순서대로 한다. 모드 하나 = 라운드 하나.
-/// 2. 모드마다 intro → ready → playing을 돈다. playing 중 문제가 바뀌는 시점·움직임·
+/// 2. 모드마다 intro(설명, 아무 곳이나 누르면 시작) → ready → playing을 돈다. playing 중 문제가 바뀌는 시점·움직임·
 ///    정답이 나오는 시점은 각 모드가 원본대로 정한다([MiniGame]).
 /// 3. playing 중 누군가 누르면 그 판은 바로 멈춘다(result).
 ///    정답 순간이면 +1, 아니면 −1(0 아래로도 내려감). 아무도 안 누르고 지나간 정답은 벌점이 없다.
@@ -88,6 +90,7 @@ class ReactorGame extends FlameGame {
   List<int> roundScores = []; // 이번 라운드 점수
   final List<PlayerButton> buttons = [];
   PauseButton? pauseButton;
+  BoardTapArea? boardTap;
 
   Phase phase = Phase.intro;
   double phaseTime = 0;
@@ -130,6 +133,9 @@ class ReactorGame extends FlameGame {
 
   @override
   Future<void> onLoad() async {
+    // 판 아무 곳이나 눌러서 시작 (일시정지 버튼보다 아래에 깔린다)
+    boardTap = BoardTapArea();
+    add(boardTap!);
     for (var i = 0; i < max(1, config.players); i++) {
       final b = PlayerButton(i);
       buttons.add(b);
@@ -180,6 +186,9 @@ class ReactorGame extends FlameGame {
         ..angle = angle;
     }
     final bd = board;
+    boardTap
+      ?..position = Vector2(bd.left, bd.top)
+      ..size = Vector2(bd.width, bd.height);
     pauseButton?.position = config.practice
         ? Vector2(bd.right - 30, _practiceTop / 2)
         : Vector2(bd.right - 30, bd.center.dy);
@@ -297,7 +306,7 @@ class ReactorGame extends FlameGame {
     if (phase != Phase.roundEnd) roundTime += dt;
     switch (phase) {
       case Phase.intro:
-        if (phaseTime >= Timing.intro * _speed) _toReady();
+        break; // onBoardTap을 기다린다
       case Phase.ready:
         if (phaseTime >= Timing.ready * _speed) {
           _setPhase(Phase.playing);
@@ -338,7 +347,19 @@ class ReactorGame extends FlameGame {
     heavy ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();
   }
 
+  /// 설명 화면에서 아무 곳이나 누르면 시작한다.
+  bool get canStart =>
+      phase == Phase.intro && phaseTime >= Timing.introTapDelay;
+
+  void onBoardTap() {
+    if (canStart) _toReady();
+  }
+
   void onPlayerTap(int i) {
+    if (phase == Phase.intro) {
+      onBoardTap();
+      return;
+    }
     if (i >= scores.length) return;
     // 문제가 나오고 있을 때만 받는다. 결과 표시·준비 중 터치는 무시.
     if (phase != Phase.playing || !_hasFrame || !current.accepting) return;
@@ -390,7 +411,8 @@ class ReactorGame extends FlameGame {
   // ───────── 그리기 ─────────
 
   static const _muted = Color(0xFF9A9A9A);
-  static const _wrong = Color(0xFFFF2244);
+  static const _good = Color(0xFF1565E0); // 득점: 파랑
+  static const _wrong = Color(0xFFE0182D); // 실수: 빨강
 
   @override
   void render(Canvas canvas) {
@@ -412,6 +434,13 @@ class ReactorGame extends FlameGame {
       canvas.translate(-logical.width / 2, -logical.height / 2);
       current.render(canvas, logical);
       canvas.restore();
+    }
+
+    // 결과: 판 전체를 득점은 파랑, 실수는 빨강으로
+    if (phase == Phase.result && resultPlayer != null) {
+      final t = (phaseTime / 0.12).clamp(0.0, 1.0);
+      canvas.drawRect(bd,
+          Paint()..color = (resultCorrect ? _good : _wrong).withValues(alpha: 0.92 * t));
     }
 
     // 글자는 각 플레이어 쪽을 향해 한 번씩 (1인 연습은 한 번)
@@ -467,20 +496,12 @@ class ReactorGame extends FlameGame {
 
     switch (phase) {
       case Phase.intro:
-        final t = (phaseTime / 0.35).clamp(0.0, 1.0);
-        drawText(canvas, roundInfo, Offset(c.dx, s.height * 0.22),
-            size: 14, color: _muted.withValues(alpha: t), weight: FontWeight.w700);
-        drawText(canvas, current.title, Offset(c.dx, s.height * 0.5),
-            size: 30 + (1 - t) * 16,
-            color: AppColors.text.withValues(alpha: t),
-            maxWidth: s.width * 0.9);
-        drawText(canvas, current.hint, Offset(c.dx, s.height * 0.8),
-            size: 15, color: _muted, weight: FontWeight.w600,
-            maxWidth: s.width * 0.9);
+        _drawIntro(canvas, s, roundInfo);
       case Phase.ready:
-        drawText(canvas, current.hint, Offset(c.dx, s.height * 0.45),
-            size: 18, color: AppColors.text, weight: FontWeight.w700,
-            maxWidth: s.width * 0.9);
+        drawTextFit(canvas, current.hint,
+            Rect.fromLTRB(s.width * 0.06, s.height * 0.12, s.width * 0.94,
+                s.height * 0.64),
+            maxSize: 20, minSize: 10, color: AppColors.text);
         final dots = '.' * (1 + (phaseTime * 3).floor() % 3);
         drawText(canvas, '준비$dots', Offset(c.dx, s.height * 0.75),
             size: 14, color: _muted, weight: FontWeight.w600);
@@ -502,19 +523,47 @@ class ReactorGame extends FlameGame {
     final p = resultPlayer;
     if (p == null) return;
     final c = s.center(Offset.zero);
-    canvas.drawRect(Offset.zero & s,
-        Paint()..color = AppColors.board.withValues(alpha: 0.6));
     final String label;
     if (config.practice) {
-      label = resultCorrect ? '+1' : '−1';
+      label = resultCorrect ? '득점 +1' : '실수 −1';
     } else {
-      label = resultCorrect ? 'P${p + 1} 득점!' : 'P${p + 1} 실수! −1';
+      label = resultCorrect ? 'P${p + 1} 득점! +1' : 'P${p + 1} 실수! −1';
     }
-    final color = resultCorrect ? AppColors.players[p] : _wrong;
     final pulse = 1 + 0.08 * sin(phaseTime * 12) * max(0, 1 - phaseTime);
-    drawText(canvas, label, c,
-        size: 32 * pulse, color: color, weight: FontWeight.w900);
+    drawText(canvas, label, c - Offset(0, s.height * 0.06),
+        size: 32 * pulse, color: Colors.white, weight: FontWeight.w900);
+    // 누가 눌렀는지 색 띠
+    final chip = Rect.fromCenter(
+        center: c + Offset(0, s.height * 0.2), width: 64, height: 8);
+    canvas.drawRRect(RRect.fromRectAndRadius(chip, const Radius.circular(4)),
+        Paint()..color = AppColors.players[p]);
     _drawRoundProgress(canvas, s);
+  }
+
+  /// 모드 설명. 잘리지 않게 칸 크기에 맞춰 글자를 줄이고, 아무 곳이나 누르면 시작한다.
+  void _drawIntro(Canvas canvas, Size s, String roundInfo) {
+    final t = (phaseTime / 0.3).clamp(0.0, 1.0);
+    final w = s.width;
+    final h = s.height;
+    if (roundInfo.isNotEmpty) {
+      drawText(canvas, roundInfo, Offset(w / 2, h * 0.09),
+          size: 12, color: _muted.withValues(alpha: t), weight: FontWeight.w700);
+    }
+    drawTextFit(canvas, current.title,
+        Rect.fromLTRB(w * 0.06, h * 0.15, w * 0.94, h * 0.38),
+        maxSize: 30, minSize: 14,
+        color: AppColors.text.withValues(alpha: t),
+        weight: FontWeight.w900);
+    drawTextFit(canvas, current.hint,
+        Rect.fromLTRB(w * 0.06, h * 0.40, w * 0.94, h * 0.80),
+        maxSize: 20, minSize: 10,
+        color: const Color(0xFFFFD54F).withValues(alpha: t),
+        weight: FontWeight.w800);
+    if (canStart) {
+      final blink = 0.45 + 0.55 * (0.5 + 0.5 * sin(phaseTime * 5));
+      drawText(canvas, '아무 곳이나 눌러서 시작', Offset(w / 2, h * 0.9),
+          size: 13, color: _muted.withValues(alpha: blink), weight: FontWeight.w700);
+    }
   }
 
   /// 이 라운드에서 정답이 몇 번 나왔는지 (●○○)

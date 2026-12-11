@@ -10,8 +10,8 @@ import 'reactor_game.dart';
 
 /// 화면 가장자리의 플레이어 버튼. 멀티터치로 동시에 눌러도 각각 인식된다.
 ///
-/// 구성: 왼쪽 위에 작은 "P1", 가운데 큰 점수(연습 모드는 "탭!"),
-/// 오른쪽 위에 +1/−1 팝업, 판 쪽 가장자리 가운데에 할 일(원본처럼).
+/// 구성: 판 쪽 가장자리 띠에 할 일(원본처럼, 잘리지 않게 크기 맞춤),
+/// 그 아래 큰 점수(연습 모드는 "탭!"), 왼쪽 아래 "P1", 오른쪽 아래 +1/−1 팝업.
 class PlayerButton extends PositionComponent
     with TapCallbacks, HasGameReference<ReactorGame> {
   PlayerButton(this.index) : super(anchor: Anchor.center);
@@ -78,38 +78,53 @@ class PlayerButton extends PositionComponent
     final h = rect.height;
     const dark = Color(0xDD000000);
 
-    // 왼쪽 위: 플레이어 번호
+    // 판 쪽 가장자리 띠: 할 일 (원본 currentTaskUpper/Lower).
+    // 칸에 맞춰 글자를 줄여 여러 줄로 그리므로 잘리지 않는다.
+    final showHint = game.phase == Phase.playing ||
+        game.phase == Phase.result ||
+        game.phase == Phase.ready;
+    final hintBand =
+        Rect.fromLTRB(rect.left + 10, rect.top + 6, rect.right - 10, rect.top + h * 0.36);
+    if (showHint) {
+      drawTextFit(canvas, game.current.hint, hintBand,
+          maxSize: min(17, h * 0.13), minSize: 9, color: dark);
+    } else if (game.canStart) {
+      drawTextFit(canvas, '눌러서 시작', hintBand,
+          maxSize: min(17, h * 0.13), minSize: 9, color: dark);
+    }
+
+    // 가운데 아래: 점수 (연습 모드는 "탭!")
+    final center = game.config.practice ? '탭!' : '${game.scores[index]}';
+    final scoreY = rect.top + h * 0.36 + (h * 0.64) / 2;
+    drawText(canvas, center, Offset(rect.center.dx, scoreY),
+        size: min(h * 0.34, 56), color: dark, weight: FontWeight.w900);
+
+    // 왼쪽 아래: 플레이어 번호
     if (!game.config.practice) {
       drawText(canvas, 'P${index + 1}',
-          Offset(rect.left + 26, rect.top + h * 0.2),
-          size: min(18, h * 0.18), color: dark, weight: FontWeight.w900);
+          Offset(rect.left + 26, rect.bottom - h * 0.16),
+          size: min(18, h * 0.16), color: dark, weight: FontWeight.w900);
     }
 
-    // 가운데: 점수 (연습 모드는 "탭!")
-    final center = game.config.practice ? '탭!' : '${game.scores[index]}';
-    drawText(canvas, center, rect.center,
-        size: min(h * 0.42, 64), color: dark, weight: FontWeight.w900);
-
-    // 판 쪽 가장자리: 할 일 (원본 currentTaskUpper/Lower)
-    if (game.phase == Phase.playing || game.phase == Phase.result) {
-      drawText(canvas, game.current.hint,
-          Offset(rect.center.dx, rect.top + min(22, h * 0.14)),
-          size: min(15, h * 0.1),
-          color: dark,
-          weight: FontWeight.w800,
-          maxWidth: max(40, rect.width - 130));
-    }
-
-    // 오른쪽 위: +1 / −1
+    // 오른쪽 아래: +1 / −1
     if (popTime > 0 && popText != null) {
       final t = popTime / 0.8;
       drawText(canvas, popText!,
-          Offset(rect.right - 30, rect.top + h * 0.22 - (1 - t) * 10),
-          size: min(22, h * 0.22),
+          Offset(rect.right - 30, rect.bottom - h * 0.18 - (1 - t) * 10),
+          size: min(22, h * 0.2),
           color: dark.withValues(alpha: t),
           weight: FontWeight.w900);
     }
   }
+}
+
+/// 가운데 판 전체를 덮는 투명한 터치 영역. 설명 화면에서 아무 곳이나 누르면 시작한다.
+class BoardTapArea extends PositionComponent
+    with TapCallbacks, HasGameReference<ReactorGame> {
+  BoardTapArea() : super(priority: -1);
+
+  @override
+  void onTapDown(TapDownEvent event) => game.onBoardTap();
 }
 
 /// 게임판 가장자리의 작은 일시정지 버튼

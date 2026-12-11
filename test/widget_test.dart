@@ -22,6 +22,7 @@ ReactorGame withOverlays(ReactorGame g) {
 void runGame(ReactorGame game, {required int Function() tapper, int maxSteps = 200000}) {
   for (var i = 0; i < maxSteps && game.phase != Phase.over; i++) {
     game.update(0.05);
+    if (game.canStart) game.onBoardTap(); // 설명 화면은 눌러야 시작
     if (game.phase == Phase.playing &&
         game.current.accepting &&
         game.current.isTarget) {
@@ -104,6 +105,13 @@ void main() {
       modes: [allModes.firstWhere((m) => m.id == 'stroop')],
     ))),
     (game) async {
+      expect(game.phase, Phase.intro);
+      for (var i = 0; i < 200; i++) {
+        game.update(0.02);
+      }
+      expect(game.phase, Phase.intro); // 누르기 전에는 시작하지 않는다
+      game.onPlayerTap(0); // 버튼을 눌러도 시작
+      expect(game.phase, Phase.ready);
       while (!(game.phase == Phase.playing &&
           game.current.accepting &&
           !game.current.isTarget)) {
@@ -140,6 +148,7 @@ void main() {
       var taps = 0;
       while (game.modeIndex == 0) {
         game.update(0.02);
+        if (game.canStart) game.onBoardTap();
         if (game.phase == Phase.playing &&
             game.current.accepting &&
             game.current.isTarget) {

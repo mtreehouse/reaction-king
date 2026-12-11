@@ -133,6 +133,43 @@ void drawText(
   tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
 }
 
+/// [box] 안에 다 들어가도록 글자 크기를 [maxSize]에서 [minSize]까지 줄여 가며
+/// 여러 줄로 가운데 정렬해 그린다. 설명 문구가 잘리지 않게 할 때 쓴다.
+void drawTextFit(
+  Canvas canvas,
+  String text,
+  Rect box, {
+  double maxSize = 20,
+  double minSize = 9,
+  Color color = Colors.white,
+  FontWeight weight = FontWeight.w800,
+}) {
+  if (box.width <= 0 || box.height <= 0) return;
+  var size = maxSize;
+  late TextPainter tp;
+  while (true) {
+    tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontSize: size,
+          color: color,
+          fontWeight: weight,
+          height: 1.15,
+        ),
+      ),
+      textAlign: TextAlign.center,
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: box.width);
+    final fits = tp.height <= box.height &&
+        tp.computeLineMetrics().every((l) => l.width <= box.width + 0.5);
+    if (fits || size <= minSize) break;
+    size -= 1;
+  }
+  tp.paint(canvas,
+      Offset(box.center.dx - tp.width / 2, box.center.dy - tp.height / 2));
+}
+
 /// 정사각형 작업 영역: 반쪽 화면 가운데의 min(w,h) 정사각형.
 /// 0~1 좌표를 화면 좌표로 바꿀 때 쓴다.
 class SquareMap {
