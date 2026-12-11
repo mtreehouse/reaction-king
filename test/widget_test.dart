@@ -25,6 +25,8 @@ void main() {
   testWidgets('메뉴 화면이 뜬다', (tester) async {
     await tester.pumpWidget(const ReactionKingApp());
     expect(find.text('반응왕'), findsOneWidget);
+    // 테스트 화면(800x600)에서는 시작 버튼이 아래쪽에 있어 스크롤해야 보인다
+    await tester.scrollUntilVisible(find.text('시작'), 200);
     expect(find.text('시작'), findsOneWidget);
   });
 }
