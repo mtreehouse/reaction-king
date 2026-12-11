@@ -1,30 +1,30 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
-
+import 'package:reaction_king/game/minigames/modes.dart';
 import 'package:reaction_king/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('초성 추출', () {
+    expect(ChoseongGame.choseong('고양이'), 'ㄱㅇㅇ');
+    expect(ChoseongGame.choseong('떡볶이'), 'ㄸㅂㅇ');
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('모든 모드가 요청한 대로 정답/오답 문제를 만든다', () {
+    final rnd = Random(42);
+    for (final mode in allModes) {
+      final game = mode.create();
+      for (var i = 0; i < 200; i++) {
+        final want = rnd.nextBool();
+        game.nextFrame(rnd, want);
+        expect(game.isTarget, want, reason: mode.id);
+      }
+    }
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  testWidgets('메뉴 화면이 뜬다', (tester) async {
+    await tester.pumpWidget(const ReactionKingApp());
+    expect(find.text('반응왕'), findsOneWidget);
+    expect(find.text('시작'), findsOneWidget);
   });
 }
