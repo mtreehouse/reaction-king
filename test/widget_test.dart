@@ -85,13 +85,9 @@ void main() {
       runGame(game, tapper: () => (turn++) % 4);
       expect(game.phase, Phase.over);
       expect(game.modeIndex, 5);
-      // 라운드마다 최대 2점(빠른 모드는 3점). 시간 제한으로 일찍 끝난 라운드는 덜 나간다.
-      final most = game.config.modes
-          .map((m) => m.quick ? 3 : 2)
-          .reduce((a, b) => a + b);
-      final total = game.scores.reduce((a, b) => a + b);
-      expect(total, greaterThan(0));
-      expect(total, lessThanOrEqualTo(most));
+      // 라운드마다 정답이 최소 3번 나와야 넘어가므로 (설정 2점, 빠른 모드 +1 → 모두 3)
+      // 정답마다 바로 누르면 라운드당 정확히 3점이 나간다.
+      expect(game.scores.reduce((a, b) => a + b), 3 * game.config.modes.length);
       expect(game.overlays.isActive('gameOver'), isTrue);
     },
   );
@@ -133,7 +129,7 @@ void main() {
   );
 
   testWithGame<ReactorGame>(
-    '라운드 정답 수를 채우면 다음 모드로, 빠른 모드는 1번 더',
+    '라운드 정답 수(최소 3번)를 채우면 다음 모드로 넘어간다',
     () => withOverlays(ReactorGame(GameConfig(
       players: 2,
       difficulty: 1,
@@ -144,7 +140,7 @@ void main() {
       ],
     ))),
     (game) async {
-      expect(game.roundTarget, 2);
+      expect(game.roundTarget, 3); // 설정 2번이어도 최소 3번
       var taps = 0;
       while (game.modeIndex == 0) {
         game.update(0.02);
@@ -155,9 +151,40 @@ void main() {
           game.onPlayerTap(taps++ % 2);
         }
       }
-      expect(taps, lessThanOrEqualTo(2));
+      expect(taps, 3);
       expect(game.currentMode.id, 'stroop');
-      expect(game.roundTarget, 3); // 빠른 모드
+      expect(game.roundTarget, 3); // 빠른 모드도 2+1 = 3
+    },
+  );
+
+  testWithGame<ReactorGame>(
+    '정답이 3번 나오기 전에는 시간이 지나도 다음 모드로 넘어가지 않는다',
+    () => withOverlays(ReactorGame(GameConfig(
+      players: 2,
+      difficulty: 1,
+      pointsPerRound: 1,
+      modes: [
+        allModes.firstWhere((m) => m.id == 'equation'),
+        allModes.firstWhere((m) => m.id == 'dice'),
+      ],
+    ))),
+    (game) async {
+      var correct = 0;
+      // 60초 동안 정답 2번까지만 누르고 나머지 정답은 흘려보낸다
+      for (var i = 0; i < 3000; i++) {
+        game.update(0.02);
+        if (game.canStart) game.onBoardTap();
+        if (correct < 2 &&
+            game.phase == Phase.playing &&
+            game.current.accepting &&
+            game.current.isTarget) {
+          game.onPlayerTap(0);
+          correct++;
+        }
+      }
+      expect(correct, 2);
+      expect(game.modeIndex, 0);
+      expect(game.phase, isNot(Phase.roundEnd));
     },
   );
 

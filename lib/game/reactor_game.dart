@@ -60,8 +60,11 @@ class Timing {
   static const ready = 1.2; // 문제가 나오기 전 대기 (원본 STATE_START)
   static const result = 2.0; // 누군가 누른 뒤 결과 표시
   static const roundEnd = 1.8; // 모드가 끝나고 다음 모드로 넘어가기 전
-  static const modeSoftLimit = 20.0; // 이 시간이 지나면 정답 1개 모자라도 넘어감
-  static const modeHardLimit = 25.0; // 이 시간이 지나면 무조건 넘어감
+  /// 한 라운드(모드)에서 누군가 맞힌 정답이 최소 이만큼 나와야 다음 모드로 넘어간다.
+  /// 설정한 정답 수가 더 작아도, 시간 제한에 걸려도 이 수는 채운다. (일시정지의 건너뛰기만 예외)
+  static const minCorrectPerRound = 3;
+  static const modeSoftLimit = 20.0; // 최소 정답을 채운 뒤 이 시간이 지나면 정답 1개 모자라도 넘어감
+  static const modeHardLimit = 25.0; // 최소 정답을 채운 뒤 이 시간이 지나면 넘어감
 }
 
 enum Phase { intro, ready, playing, result, roundEnd, over }
@@ -76,7 +79,7 @@ const lossShouts = ['아차!', '이런!', '아이고!', '다음엔 잘할 거야
 ///    정답이 나오는 시점은 각 모드가 원본대로 정한다([MiniGame]).
 /// 3. playing 중 누군가 누르면 그 판은 바로 멈춘다(result).
 ///    정답 순간이면 +1, 아니면 −1(0 아래로도 내려감). 아무도 안 누르고 지나간 정답은 벌점이 없다.
-/// 4. 그 모드에서 정답이 [GameConfig.pointsPerRound]번(빠른 모드는 +1번) 나오면
+/// 4. 그 모드에서 정답이 [GameConfig.pointsPerRound]번(빠른 모드는 +1번, 최소 3번) 나오면
 ///    roundEnd(라운드 승자)를 거쳐 다음 모드로 간다. 아니면 같은 모드로 ready부터 다시.
 ///    한 모드가 너무 길어지면 시간 제한으로 넘어간다.
 /// 5. 마지막 모드가 끝나면 over. 1인 연습은 정해진 정답 수가 지나면 끝난다.
@@ -101,6 +104,9 @@ class ReactorGame extends FlameGame {
   /// 이번 라운드에 나온 정답(설정에 따라 오답 포함) 수와 필요한 수
   int roundProgress = 0;
   int roundTarget = 1;
+
+  /// 이번 라운드에 누군가 맞힌 정답 수 (오답 제외)
+  int roundCorrect = 0;
   double roundTime = 0;
 
   /// startRound를 부른 뒤인지 (판이 그려지는지)
@@ -223,8 +229,11 @@ class ReactorGame extends FlameGame {
     current.init(rnd);
     roundScores = List.filled(scores.length, 0);
     roundProgress = 0;
-    roundTarget = config.pointsPerRound +
-        (config.longerShortModes && currentMode.quick ? 1 : 0);
+    roundCorrect = 0;
+    roundTarget = max(
+        Timing.minCorrectPerRound,
+        config.pointsPerRound +
+            (config.longerShortModes && currentMode.quick ? 1 : 0));
     roundTime = 0;
     resultPlayer = null;
     roundWinner = null;
@@ -240,9 +249,11 @@ class ReactorGame extends FlameGame {
   }
 
   bool get _roundFinished =>
-      roundProgress >= roundTarget ||
-      roundTime > Timing.modeHardLimit ||
-      (roundTime > Timing.modeSoftLimit && roundProgress >= roundTarget - 1);
+      roundCorrect >= Timing.minCorrectPerRound &&
+      (roundProgress >= roundTarget ||
+          roundTime > Timing.modeHardLimit ||
+          (roundTime > Timing.modeSoftLimit &&
+              roundProgress >= roundTarget - 1));
 
   void _endRound({bool skipped = false}) {
     _onset = null;
@@ -370,6 +381,7 @@ class ReactorGame extends FlameGame {
       scores[i]++;
       roundScores[i]++;
       roundProgress++;
+      roundCorrect++;
       if (_onset != null) {
         reactions.add(_clock - _onset!);
         targetsSeen++;

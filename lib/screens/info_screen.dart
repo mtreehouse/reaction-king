@@ -31,7 +31,7 @@ class InfoScreen extends StatelessWidget {
           const Text('메뉴', style: head),
           const SizedBox(height: 6),
           const Text(
-            '빠른 게임: 무작위 모드 10개, 라운드당 2점\n'
+            '빠른 게임: 무작위 모드 10개, 라운드마다 정답 3번\n'
             '사용자 설정 게임: 모드·라운드당 점수·추가 설정을 직접 고름\n'
             '1인 연습: 혼자 반응 속도를 재고 최고 기록에 남김',
             style: body,

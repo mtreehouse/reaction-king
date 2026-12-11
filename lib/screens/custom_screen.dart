@@ -65,7 +65,7 @@ class _CustomScreenState extends State<CustomScreen> {
             title: const Text('라운드당 점수',
                 style: TextStyle(color: AppColors.text)),
             subtitle: Text(
-                '모드가 바뀌기 전까지 나와야 하는 정답 수. 지금: ${pointsLabel(s.pointsPerRound)}',
+                '모드가 바뀌기 전까지 나와야 하는 정답 수(최소 3번). 지금: ${pointsLabel(s.pointsPerRound)}',
                 style: const TextStyle(color: AppColors.muted)),
           ),
           Padding(
