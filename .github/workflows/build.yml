@@ -32,6 +32,26 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      # 매번 같은 키로 서명해야 기기에서 지우지 않고 덮어쓸 수 있다.
+      # 시크릿이 없으면(포크 PR 등) 디버그 키로 빌드한다.
+      - name: Set up release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            {
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyPassword=$KEYSTORE_PASSWORD"
+              echo "keyAlias=$KEY_ALIAS"
+              echo "storeFile=$RUNNER_TEMP/upload.jks"
+            } > android/key.properties
+          else
+            echo "::warning::릴리스 키 시크릿이 없어 디버그 키로 서명합니다."
+          fi
+
       - run: flutter build apk --release
 
       - uses: actions/upload-artifact@v4
