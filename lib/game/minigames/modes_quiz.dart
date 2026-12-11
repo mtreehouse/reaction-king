@@ -6,24 +6,24 @@ import 'minigame.dart';
 
 // 글자·숫자·상식 계열 미니게임
 
-const _muted = Color(0xFFB9B2E6);
-const _gold = Color(0xFFFFD25C);
+const _muted = inkMuted;
+const _accent = Color(0xFF1E63E9);
 
 // ───────────────────────── 색깔 단어 (스트룹) ─────────────────────────
 
 class StroopGame extends MiniGame {
   static const _colors = {
-    '빨강': Color(0xFFFF4D4D),
-    '파랑': Color(0xFF4D8CFF),
-    '초록': Color(0xFF4DFF88),
-    '노랑': Color(0xFFFFE14D),
-    '보라': Color(0xFFB36BFF),
-    '주황': Color(0xFFFF9A3D),
+    '빨강': Color(0xFFE53935),
+    '파랑': Color(0xFF1E63E9),
+    '초록': Color(0xFF1FA84F),
+    '노랑': Color(0xFFF2B705),
+    '보라': Color(0xFF8E44AD),
+    '주황': Color(0xFFF57C00),
   };
 
   bool _target = false;
   String _word = '빨강';
-  Color _color = const Color(0xFFFF4D4D);
+  Color _color = const Color(0xFFE53935);
 
   @override
   String get title => '색깔 단어';
@@ -103,7 +103,7 @@ class ChoseongGame extends MiniGame {
     final s = min(size.width, size.height);
     final c = size.center(Offset.zero);
     drawText(canvas, _shown, c - Offset(0, s * 0.18),
-        size: s * 0.2, color: _gold, weight: FontWeight.w900);
+        size: s * 0.2, color: _accent, weight: FontWeight.w900);
     drawText(canvas, _word, c + Offset(0, s * 0.16), size: s * 0.17);
   }
 }
@@ -291,13 +291,14 @@ class OrderGame extends MiniGame {
   void nextFrame(Random rnd, bool wantTarget) {
     final source = rnd.nextBool() ? _abc : ChoseongGame.plain;
     final idx = <int>{};
-    while (idx.length < 4) {
+    final count = 3 + difficulty;
+    while (idx.length < count) {
       idx.add(rnd.nextInt(source.length));
     }
     final sorted = idx.toList()..sort();
     _letters = sorted.map((i) => source[i]).toList();
     if (!wantTarget) {
-      final i = rnd.nextInt(3);
+      final i = rnd.nextInt(_letters.length - 1);
       final t = _letters[i];
       _letters[i] = _letters[i + 1];
       _letters[i + 1] = t;
@@ -309,7 +310,8 @@ class OrderGame extends MiniGame {
   void render(Canvas canvas, Size size) {
     final s = min(size.width, size.height);
     drawText(canvas, _letters.join('  '), size.center(Offset.zero),
-        size: s * 0.22, weight: FontWeight.w900);
+        size: min(s * 0.22, size.width / (_letters.length * 2.2)),
+        weight: FontWeight.w900);
   }
 }
 
@@ -338,8 +340,9 @@ class EquationGame extends MiniGame {
       _text = '$n = 소수';
     } else {
       final op = rnd.nextInt(3);
-      final a = 2 + rnd.nextInt(op == 2 ? 8 : 40);
-      final b = 2 + rnd.nextInt(op == 2 ? 8 : 40);
+      final range = op == 2 ? [6, 9, 12, 19][difficulty] : [15, 40, 90, 400][difficulty];
+      final a = 2 + rnd.nextInt(range);
+      final b = 2 + rnd.nextInt(range);
       final (sym, result) = switch (op) {
         0 => ('+', a + b),
         1 => ('−', max(a, b) - min(a, b)),
@@ -418,7 +421,9 @@ class CountryCompareGame extends MiniGame {
       final a = pick(rnd, names), b = pick(rnd, names);
       final va = _data[a]!, vb = _data[b]!;
       if (a == b) continue;
-      if (max(va, vb) / min(va, vb) < 1.15) continue; // 너무 비슷한 쌍 제외
+      // 난이도가 낮을수록 차이가 큰 쌍만
+      final minRatio = [1.6, 1.3, 1.15, 1.05][difficulty];
+      if (max(va, vb) / min(va, vb) < minRatio) continue;
       final big = va > vb ? a : b, small = va > vb ? b : a;
       _left = wantTarget ? big : small;
       _right = wantTarget ? small : big;

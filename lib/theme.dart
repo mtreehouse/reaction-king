@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 
+/// 원본처럼 깔끔한 색: 검은 바탕, 밝은 게임판, 원색 버튼.
 class AppColors {
-  static const bg1 = Color(0xFF0E0B1F);
-  static const bg2 = Color(0xFF221A4D);
-  static const board = Color(0xFF17123A);
-  static const text = Color(0xFFF4F1FF);
+  static const bg = Color(0xFF000000);
+  static const surface = Color(0xFF1B1B1B);
+  static const text = Color(0xFFF2F2F2);
+  static const muted = Color(0xFF9A9A9A);
   static const players = [
-    Color(0xFFFF4D6D), // P1 레드
-    Color(0xFF4DD4FF), // P2 시안
-    Color(0xFFFFC94D), // P3 옐로
-    Color(0xFF7CFF6B), // P4 라임
+    Color(0xFFE53950), // P1 빨강
+    Color(0xFF2F86EB), // P2 파랑
+    Color(0xFF34B65A), // P3 초록
+    Color(0xFFF5C518), // P4 노랑
   ];
 }

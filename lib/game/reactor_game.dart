@@ -12,54 +12,114 @@ import 'player_button.dart';
 class GameConfig {
   const GameConfig({
     required this.players,
-    required this.targetScore,
-    required this.frameSeconds,
+    required this.difficulty,
+    required this.pointsPerRound,
     required this.modes,
+    this.fastFeedback = false,
+    this.countLosses = false,
+    this.longerShortModes = true,
+    this.vibrate = true,
+    this.pauseButton = true,
+    this.adaptive = false,
+    this.practiceTargets = 20,
   });
 
-  final int players; // 2~4
-  final int targetScore; // 이 점수에 먼저 도달하면 승리
-  final double frameSeconds; // 문제가 바뀌는 평균 간격 (난이도)
+  /// 1이면 1인 연습
+  final int players;
+  final int difficulty; // 0~3
+  /// 모드가 바뀌기 전까지 나와야 하는 정답 수
+  final int pointsPerRound;
+  /// 플레이할 순서대로
   final List<ModeInfo> modes;
+  final bool fastFeedback;
+  final bool countLosses;
+  final bool longerShortModes;
+  final bool vibrate;
+  final bool pauseButton;
+  final bool adaptive;
+  final int practiceTargets;
+
+  bool get practice => players == 1;
 }
 
-enum Phase { intro, playing, hitPause, over }
+enum Phase { intro, playing, hitPause, roundEnd, over }
 
-/// 진행 흐름:
-/// intro(모드 소개) → playing(문제가 계속 바뀜) → 누군가 정답 타이밍에 탭
-/// → hitPause(득점 연출) → 다음 모드 intro … → 목표 점수 도달 시 over
+const victoryShouts = ['잘했어!', '좋아!', '훌륭해!', '오예!', '나쁘지 않네.', '깔끔해.', '최고야!', '대단해!'];
+const lossShouts = ['아차!', '이런!', '아이고!', '다음엔 잘할 거야.', '으악!', '더 잘할 수 있어!', '이건 좀…', '흠.'];
+
+/// 게임 진행 (원본과 같은 구조):
+///
+/// 모드 하나 = 라운드 하나.
+/// intro(모드 소개) → playing(문제가 계속 바뀜) → 정답 순간에 탭 → hitPause
+/// → 라운드 정답 수를 채울 때까지 playing 반복 → roundEnd(라운드 승자)
+/// → 다음 모드 … → 모든 모드가 끝나면 over.
 class ReactorGame extends FlameGame {
   ReactorGame(this.config);
 
   final GameConfig config;
   final Random rnd = Random();
 
-  late List<int> scores;
+  late List<int> scores; // 전체 점수
+  late List<int> roundScores; // 이번 라운드 점수
   final List<PlayerButton> buttons = [];
+  PauseButton? pauseButton;
 
   Phase phase = Phase.intro;
   double phaseTime = 0;
-  ModeInfo? currentMode;
+  int modeIndex = 0;
   late MiniGame current;
+  int roundProgress = 0; // 이번 라운드에 나온 정답(설정에 따라 오답 포함) 수
   double frameTime = 0;
   double frameDuration = 1;
   int missStreak = 0;
   bool _hasFrame = false;
   int? lastScorer;
-  int? winner;
+  String _roundShout = '';
+
+  // 1인 연습 기록
+  double _clock = 0;
+  double? _onset; // 정답 순간이 시작된 시각
+  final List<double> reactions = [];
+  int missed = 0;
+  int wrong = 0;
+  int targetsSeen = 0;
+
+  // 시간 설정 (빠른 피드백이면 짧게)
+  double get _introTime => config.fastFeedback ? 1.2 : 2.2;
+  double get _hitPauseTime => config.fastFeedback ? 0.5 : 1.0;
+  double get _roundEndTime => config.fastFeedback ? 1.2 : 2.4;
+  double get _lockTime => config.fastFeedback ? 0.6 : 1.0;
+
+  /// 난이도별 문제 교체 간격 (초)
+  double get _frameSeconds => const [1.7, 1.3, 1.0, 0.75][config.difficulty];
+
+  int get roundTarget =>
+      config.pointsPerRound *
+      (config.longerShortModes && current.isShort ? 2 : 1);
+
+  int get totalRounds => config.modes.length;
 
   // ───────── 초기화 / 레이아웃 ─────────
 
   @override
+  Color backgroundColor() => AppColors.bg;
+
+  @override
   Future<void> onLoad() async {
-    scores = List.filled(config.players, 0);
-    for (var i = 0; i < config.players; i++) {
+    final n = max(1, config.players);
+    scores = List.filled(n, 0);
+    roundScores = List.filled(n, 0);
+    for (var i = 0; i < n; i++) {
       final b = PlayerButton(i);
       buttons.add(b);
       add(b);
     }
+    if (config.pauseButton) {
+      pauseButton = PauseButton();
+      add(pauseButton!);
+    }
     _layout();
-    _startMode();
+    _startMode(0);
   }
 
   @override
@@ -68,14 +128,15 @@ class ReactorGame extends FlameGame {
     if (buttons.isNotEmpty) _layout();
   }
 
-  double get _band => size.y * 0.16;
+  double get _band => size.y * (config.practice ? 0.2 : 0.15);
+  double get _practiceTop => size.y * 0.07;
 
-  Rect get _board =>
-      Rect.fromLTWH(0, _band, size.x, size.y - _band * 2);
+  Rect get board => config.practice
+      ? Rect.fromLTWH(0, _practiceTop, size.x, size.y - _band - _practiceTop)
+      : Rect.fromLTWH(0, _band, size.x, size.y - _band * 2);
 
   void _layout() {
     final w = size.x, h = size.y, b = _band;
-    final rects = <(Rect, double)>[];
     final bottomFull = (Rect.fromLTWH(0, h - b, w, b), 0.0);
     final topFull = (Rect.fromLTWH(0, 0, w, b), pi);
     final bl = (Rect.fromLTWH(0, h - b, w / 2, b), 0.0);
@@ -83,14 +144,12 @@ class ReactorGame extends FlameGame {
     final tr = (Rect.fromLTWH(w / 2, 0, w / 2, b), pi);
     final tl = (Rect.fromLTWH(0, 0, w / 2, b), pi);
 
-    switch (config.players) {
-      case 2:
-        rects.addAll([bottomFull, topFull]);
-      case 3:
-        rects.addAll([bl, br, topFull]);
-      default:
-        rects.addAll([bl, br, tr, tl]);
-    }
+    final rects = switch (config.players) {
+      1 => [bottomFull],
+      2 => [bottomFull, topFull],
+      3 => [bl, br, topFull],
+      _ => [bl, br, tr, tl],
+    };
     for (var i = 0; i < buttons.length; i++) {
       final (r, angle) = rects[i];
       buttons[i]
@@ -98,33 +157,40 @@ class ReactorGame extends FlameGame {
         ..size = Vector2(r.width, r.height)
         ..angle = angle;
     }
+    final bd = board;
+    pauseButton?.position = config.practice
+        ? Vector2(bd.right - 30, _practiceTop / 2)
+        : Vector2(bd.right - 30, bd.center.dy);
   }
 
   // ───────── 진행 ─────────
 
   void restart() {
-    scores = List.filled(config.players, 0);
-    winner = null;
-    lastScorer = null;
+    scores = List.filled(scores.length, 0);
+    reactions.clear();
+    missed = wrong = targetsSeen = 0;
+    _onset = null;
     overlays.remove('gameOver');
-    _startMode();
+    overlays.remove('practiceOver');
+    _startMode(0);
   }
 
-  void _startMode() {
-    final pool = config.modes.length > 1
-        ? config.modes.where((m) => m.id != currentMode?.id).toList()
-        : config.modes;
-    final next = pool[rnd.nextInt(pool.length)];
-    currentMode = next;
-    current = next.create();
+  void _startMode(int index) {
+    modeIndex = index;
+    current = config.modes[index % config.modes.length].create()
+      ..difficulty = config.difficulty;
+    roundScores = List.filled(scores.length, 0);
+    roundProgress = 0;
     phase = Phase.intro;
     phaseTime = 0;
     missStreak = 0;
     _hasFrame = false;
+    lastScorer = null;
+    _onset = null;
   }
 
   void _nextFrame() {
-    // 움직이는 모드는 프레임이 길어서 정답 확률을 높이고 연속 제한을 줄인다
+    _closeTargetWindow(); // 놓친 정답 처리 (연습 기록)
     final animated = current.frameSeconds != null;
     final wasTarget = _hasFrame && !animated && current.isTarget;
     bool want;
@@ -140,33 +206,105 @@ class ReactorGame extends FlameGame {
     missStreak = want ? 0 : missStreak + 1;
     frameTime = 0;
     frameDuration = current.frameSeconds ??
-        config.frameSeconds * (0.85 + rnd.nextDouble() * 0.3);
+        _frameSeconds * (0.85 + rnd.nextDouble() * 0.3);
+    _trackTarget();
+  }
+
+  /// 정답 순간의 시작·끝을 기록 (1인 연습의 반응 시간·놓침 계산용)
+  void _trackTarget() {
+    if (current.isTarget && _onset == null) {
+      _onset = _clock;
+    } else if (!current.isTarget && _onset != null) {
+      _closeTargetWindow();
+    }
+  }
+
+  void _closeTargetWindow() {
+    if (_onset == null) return;
+    _onset = null;
+    if (config.practice) {
+      missed++;
+      targetsSeen++;
+      _checkPracticeDone();
+    }
+  }
+
+  void _endRound({bool skipped = false}) {
+    phase = Phase.roundEnd;
+    phaseTime = 0;
+    _onset = null;
+    if (config.practice || skipped) {
+      _roundShout = skipped ? '건너뜀' : '';
+      return;
+    }
+    final best = roundScores.reduce(max);
+    final winners = [for (var i = 0; i < roundScores.length; i++) if (roundScores[i] == best) i];
+    lastScorer = winners.length == 1 && best > 0 ? winners.first : null;
+    _roundShout = lastScorer == null ? '무승부!' : pick(rnd, victoryShouts);
+  }
+
+  void _afterRoundEnd() {
+    if (modeIndex + 1 >= totalRounds && !config.practice) {
+      phase = Phase.over;
+      overlays.add('gameOver');
+    } else {
+      _startMode(modeIndex + 1);
+    }
+  }
+
+  void _checkPracticeDone() {
+    if (config.practice && targetsSeen >= config.practiceTargets) {
+      phase = Phase.over;
+      overlays.add('practiceOver');
+    }
   }
 
   @override
   void update(double dt) {
     super.update(dt);
     phaseTime += dt;
-    if (phase == Phase.intro) {
-      if (phaseTime >= 1.8) {
-        phase = Phase.playing;
-        phaseTime = 0;
-        _nextFrame();
-      }
-    } else if (phase == Phase.playing) {
-      frameTime += dt;
-      current.update(dt);
-      if (frameTime >= frameDuration) _nextFrame();
-    } else if (phase == Phase.hitPause) {
-      if (phaseTime >= 1.3) {
-        if (winner != null) {
-          phase = Phase.over;
-          overlays.add('gameOver');
-        } else {
-          _startMode();
+    switch (phase) {
+      case Phase.intro:
+        if (phaseTime >= _introTime) {
+          phase = Phase.playing;
+          phaseTime = 0;
+          _nextFrame();
         }
-      }
+      case Phase.playing:
+        _clock += dt;
+        frameTime += dt;
+        current.update(dt);
+        _trackTarget();
+        if (phase == Phase.playing && frameTime >= frameDuration) _nextFrame();
+      case Phase.hitPause:
+        if (phaseTime >= _hitPauseTime) {
+          if (roundProgress >= roundTarget) {
+            _endRound();
+          } else {
+            phase = Phase.playing;
+            phaseTime = 0;
+            _nextFrame();
+          }
+        }
+      case Phase.roundEnd:
+        if (phaseTime >= _roundEndTime) _afterRoundEnd();
+      case Phase.over:
+        break;
     }
+    _updateAdaptive();
+  }
+
+  /// 적응 모드(2인): 앞서는 사람의 버튼을 점수 차만큼 작게
+  void _updateAdaptive() {
+    if (!config.adaptive || config.players != 2) return;
+    final lead = scores[0] - scores[1];
+    buttons[0].shrink = lead > 0 ? max(0.45, 1 - lead * 0.1) : 1;
+    buttons[1].shrink = lead < 0 ? max(0.45, 1 + lead * 0.1) : 1;
+  }
+
+  void _haptic(bool heavy) {
+    if (!config.vibrate) return;
+    heavy ? HapticFeedback.heavyImpact() : HapticFeedback.mediumImpact();
   }
 
   void onPlayerTap(int i) {
@@ -176,57 +314,85 @@ class ReactorGame extends FlameGame {
 
     if (current.isTarget) {
       scores[i]++;
+      roundScores[i]++;
+      roundProgress++;
       b.feedback(correct: true, text: '+1');
-      HapticFeedback.mediumImpact();
+      _haptic(false);
       lastScorer = i;
-      if (scores[i] >= config.targetScore) winner = i;
+      if (_onset != null) {
+        reactions.add(_clock - _onset!);
+        targetsSeen++;
+        _onset = null;
+      }
       phase = Phase.hitPause;
       phaseTime = 0;
+      _checkPracticeDone();
     } else {
       if (scores[i] > 0) scores[i]--;
+      if (roundScores[i] > 0) roundScores[i]--;
+      wrong++;
       b.feedback(correct: false, text: '−1');
-      b.lock = 1.0; // 1초간 버튼 잠금
-      HapticFeedback.heavyImpact();
+      b.lock = _lockTime;
+      _haptic(true);
+      if (config.countLosses) {
+        roundProgress++;
+        if (roundProgress >= roundTarget) _endRound();
+      }
     }
+  }
+
+  // ───────── 일시정지 ─────────
+
+  void openPause() {
+    if (phase == Phase.over || paused) return;
+    pauseEngine();
+    overlays.add('pause');
+  }
+
+  void resume() {
+    overlays.remove('pause');
+    resumeEngine();
+  }
+
+  void skipMode() {
+    overlays.remove('pause');
+    resumeEngine();
+    if (phase != Phase.over) _endRound(skipped: true);
   }
 
   // ───────── 그리기 ─────────
 
   @override
   void render(Canvas canvas) {
-    final full = Rect.fromLTWH(0, 0, size.x, size.y);
-    canvas.drawRect(
-      full,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [AppColors.bg1, AppColors.bg2, AppColors.bg1],
-        ).createShader(full),
-    );
+    final bd = board.deflate(6);
+    canvas.drawRRect(RRect.fromRectAndRadius(bd, const Radius.circular(16)),
+        Paint()..color = boardColor);
 
-    final board = _board.deflate(10);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(board, const Radius.circular(24)),
-      Paint()..color = AppColors.board,
-    );
-
-    // 위쪽 반은 맞은편 플레이어용으로 180° 회전해서 같은 내용을 그린다
-    final upper = Rect.fromLTRB(board.left, board.top, board.right, board.center.dy);
-    final lower = Rect.fromLTRB(board.left, board.center.dy, board.right, board.bottom);
-    _drawHalf(canvas, upper, flipped: true);
-    _drawHalf(canvas, lower, flipped: false);
-
-    // 가운데 구분선
-    canvas.drawLine(
-      Offset(board.left + 24, board.center.dy),
-      Offset(board.right - 24, board.center.dy),
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.12)
-        ..strokeWidth = 2,
-    );
-
+    if (config.practice) {
+      _drawHalf(canvas, bd, flipped: false);
+      _drawPracticeBar(canvas);
+    } else {
+      final upper = Rect.fromLTRB(bd.left, bd.top, bd.right, bd.center.dy);
+      final lower = Rect.fromLTRB(bd.left, bd.center.dy, bd.right, bd.bottom);
+      _drawHalf(canvas, upper, flipped: true);
+      _drawHalf(canvas, lower, flipped: false);
+      canvas.drawLine(Offset(bd.left + 16, bd.center.dy),
+          Offset(bd.right - 60, bd.center.dy),
+          Paint()
+            ..color = const Color(0x33000000)
+            ..strokeWidth = 1.5);
+    }
     super.render(canvas); // 버튼들
+  }
+
+  void _drawPracticeBar(Canvas canvas) {
+    final avg = reactions.isEmpty
+        ? '-'
+        : '${(reactions.reduce((a, b) => a + b) / reactions.length).toStringAsFixed(2)}초';
+    final text =
+        '정답 ${reactions.length}/${config.practiceTargets}   평균 $avg   놓침 $missed   오답 $wrong';
+    drawText(canvas, text, Offset(size.x / 2 - 20, _practiceTop / 2),
+        size: 14, color: AppColors.text, weight: FontWeight.w600);
   }
 
   void _drawHalf(Canvas canvas, Rect r, {required bool flipped}) {
@@ -236,38 +402,60 @@ class ReactorGame extends FlameGame {
     canvas.translate(-r.width / 2, -r.height / 2);
     final s = Size(r.width, r.height);
     canvas.clipRect(Offset.zero & s);
-
     final c = s.center(Offset.zero);
-    const muted = Color(0xFFB9B2E6);
+    // 일반 반쪽은 위쪽 가장자리가 판 가운데(구분선) 쪽이다
+    final roundInfo = config.practice
+        ? ''
+        : '라운드 ${modeIndex + 1}/$totalRounds';
 
-    if (phase == Phase.intro) {
-      final t = (phaseTime / 0.35).clamp(0.0, 1.0);
-      drawText(canvas, current.title, c - const Offset(0, 22),
-          size: 34 + (1 - t) * 20,
-          color: AppColors.text.withValues(alpha: t));
-      drawText(canvas, current.hint, c + const Offset(0, 30),
-          size: 18, color: muted, weight: FontWeight.w600,
-          maxWidth: s.width * 0.9);
-    } else if (_hasFrame) {
-      drawText(canvas, current.hint, const Offset(0, 18) + Offset(c.dx, 0),
-          size: 13, color: muted.withValues(alpha: 0.7),
-          weight: FontWeight.w600);
-      canvas.save();
-      canvas.translate(0, 34);
-      current.render(canvas, Size(s.width, s.height - 40));
-      canvas.restore();
-
-      if (phase == Phase.hitPause || phase == Phase.over) {
-        canvas.drawRect(Offset.zero & s,
-            Paint()..color = AppColors.board.withValues(alpha: 0.75));
-        final p = lastScorer ?? 0;
-        final label = winner != null ? 'P${p + 1} 승리!' : 'P${p + 1} 득점!';
-        final pulse = 1 + 0.08 * sin(phaseTime * 12) * max(0, 1 - phaseTime);
-        drawText(canvas, label, c,
-            size: 40 * pulse,
-            color: AppColors.players[p],
-            weight: FontWeight.w900);
-      }
+    switch (phase) {
+      case Phase.intro:
+        final t = (phaseTime / 0.3).clamp(0.0, 1.0);
+        drawText(canvas, roundInfo, Offset(c.dx, s.height * 0.16),
+            size: 13, color: inkMuted, weight: FontWeight.w600);
+        drawText(canvas, current.title, c - const Offset(0, 10),
+            size: 30 + (1 - t) * 14,
+            color: ink.withValues(alpha: t),
+            weight: FontWeight.w900,
+            maxWidth: s.width * 0.9);
+        drawText(canvas, current.hint, c + Offset(0, 30 + s.height * 0.05),
+            size: 17, color: const Color(0xFF333333), weight: FontWeight.w600,
+            maxWidth: s.width * 0.9);
+      case Phase.playing || Phase.hitPause:
+        drawText(canvas, current.hint, Offset(c.dx, 14),
+            size: 12, color: inkMuted, weight: FontWeight.w600,
+            maxWidth: s.width * 0.75);
+        canvas.save();
+        canvas.translate(0, 28);
+        if (_hasFrame) current.render(canvas, Size(s.width, s.height - 32));
+        canvas.restore();
+        if (phase == Phase.hitPause && lastScorer != null) {
+          canvas.drawRect(Offset.zero & s,
+              Paint()..color = boardColor.withValues(alpha: 0.6));
+          final p = lastScorer!;
+          drawText(
+              canvas,
+              config.practice ? '+1' : 'P${p + 1} +1',
+              c,
+              size: 40,
+              color: AppColors.players[p],
+              weight: FontWeight.w900);
+        }
+      case Phase.roundEnd:
+        drawText(canvas, roundInfo, Offset(c.dx, s.height * 0.16),
+            size: 13, color: inkMuted, weight: FontWeight.w600);
+        if (config.practice || lastScorer == null) {
+          drawText(canvas, _roundShout.isEmpty ? '다음 모드!' : _roundShout, c,
+              size: 30, weight: FontWeight.w900);
+        } else {
+          final p = lastScorer!;
+          drawText(canvas, 'P${p + 1} 라운드 승리', c - const Offset(0, 16),
+              size: 28, color: AppColors.players[p], weight: FontWeight.w900);
+          drawText(canvas, _roundShout, c + const Offset(0, 22),
+              size: 18, weight: FontWeight.w700);
+        }
+      case Phase.over:
+        break;
     }
     canvas.restore();
   }

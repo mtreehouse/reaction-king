@@ -102,9 +102,9 @@ class ThingQuestionGame extends MiniGame {
   void render(Canvas canvas, Size size) {
     final s = min(size.width, size.height);
     final c = size.center(Offset.zero);
-    drawText(canvas, _thing.emoji, c - Offset(0, s * 0.1), size: s * 0.42);
+    drawEmoji(canvas, _thing.emoji, c - Offset(0, s * 0.1), s * 0.42);
     drawText(canvas, _thing.name, c + Offset(0, s * 0.36),
-        size: s * 0.1, color: const Color(0xFFB9B2E6));
+        size: s * 0.1, color: inkMuted);
   }
 }
 
@@ -137,7 +137,7 @@ class FindThingGame extends MiniGame {
   void nextFrame(Random rnd, bool wantTarget) {
     final yes = things.where(_test).toList();
     final no = things.where((t) => !_test(t)).toList()..shuffle(rnd);
-    final n = 5 + rnd.nextInt(4);
+    final n = 4 + difficulty * 2 + rnd.nextInt(3);
     final cells = randomCells(rnd, 5, 3, n);
     _items = [
       for (var i = 0; i < n; i++)
@@ -148,11 +148,10 @@ class FindThingGame extends MiniGame {
 
   @override
   void render(Canvas canvas, Size size) {
-    final fs = min(size.width / 5, size.height / 3) * 0.62;
+    final fs = min(size.width / 5, size.height / 3) * 0.55;
     for (final (pos, thing) in _items) {
-      drawText(canvas, thing.emoji,
-          Offset(pos.dx * size.width, pos.dy * size.height),
-          size: fs);
+      drawEmoji(canvas, thing.emoji,
+          Offset(pos.dx * size.width, pos.dy * size.height), fs);
     }
   }
 }
@@ -171,6 +170,8 @@ class PandaGame extends MiniGame {
   String get hint => '판다일 때!';
   @override
   bool get isTarget => _target;
+  @override
+  bool get isShort => true;
 
   @override
   void nextFrame(Random rnd, bool wantTarget) {
@@ -180,7 +181,8 @@ class PandaGame extends MiniGame {
 
   @override
   void render(Canvas canvas, Size size) {
-    drawText(canvas, _emoji, size.center(Offset.zero),
-        size: min(size.width, size.height) * 0.55);
+    drawEmoji(canvas, _emoji, size.center(Offset.zero),
+        min(size.width, size.height) * 0.55,
+        silhouette: false);
   }
 }

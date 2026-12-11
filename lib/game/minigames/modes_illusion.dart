@@ -6,15 +6,8 @@ import 'minigame.dart';
 
 // 착시·눈대중 계열 미니게임
 
-const _line = Color(0xFFF4F1FF);
-const _accent = Color(0xFF5CC8FF);
-
-/// 같으면 1, 다르면 0.82~0.88 또는 1.12~1.18 배
-double _ratio(Random rnd, bool same) {
-  if (same) return 1;
-  final d = randRange(rnd, 0.12, 0.18);
-  return rnd.nextBool() ? 1 + d : 1 - d;
-}
+const _line = ink;
+const _accent = Color(0xFF1E7FE0);
 
 // ───────────────────────── 물 높이 ─────────────────────────
 
@@ -36,7 +29,7 @@ class WaterLevelGame extends MiniGame {
     _wWide = randRange(rnd, 0.3, 0.4);
     _hNarrow = randRange(rnd, 0.45, 0.62);
     final volume = _wNarrow * _hNarrow;
-    _hWide = volume / _wWide * _ratio(rnd, wantTarget);
+    _hWide = volume / _wWide * diffRatio(rnd, wantTarget, difficulty);
     _narrowLeft = rnd.nextBool();
     _target = wantTarget;
   }
@@ -82,7 +75,7 @@ class TIllusionGame extends MiniGame {
   @override
   void nextFrame(Random rnd, bool wantTarget) {
     _h = randRange(rnd, 0.5, 0.65);
-    _v = _h * _ratio(rnd, wantTarget);
+    _v = _h * diffRatio(rnd, wantTarget, difficulty);
     _target = wantTarget;
   }
 
@@ -115,7 +108,7 @@ class ArrowIllusionGame extends MiniGame {
   @override
   void nextFrame(Random rnd, bool wantTarget) {
     _a = randRange(rnd, 0.42, 0.55);
-    _b = _a * _ratio(rnd, wantTarget);
+    _b = _a * diffRatio(rnd, wantTarget, difficulty);
     _target = wantTarget;
   }
 
@@ -158,7 +151,7 @@ class TracksIllusionGame extends MiniGame {
 
   @override
   void nextFrame(Random rnd, bool wantTarget) {
-    _scale = _ratio(rnd, wantTarget);
+    _scale = diffRatio(rnd, wantTarget, difficulty);
     _target = wantTarget;
   }
 
@@ -180,7 +173,7 @@ class TracksIllusionGame extends MiniGame {
     final rOut = m.l(0.62), rIn = m.l(0.4);
     // 위 트랙의 안쪽(짧은) 가장자리 아래에 아래 트랙의 바깥(긴) 가장자리가 오도록
     final c1 = m.p(0.5, 0.78);
-    _track(canvas, c1, rOut, rIn, const Color(0xFFFF5C8A));
+    _track(canvas, c1, rOut, rIn, const Color(0xFFE53950));
     final c2 = c1 + Offset(0, rOut - rIn + m.l(0.05));
     _track(canvas, c2, rOut * _scale, rIn * _scale, _accent);
   }
@@ -202,7 +195,9 @@ class BallFitsGame extends MiniGame {
   @override
   void nextFrame(Random rnd, bool wantTarget) {
     _gap = randRange(rnd, 0.16, 0.24);
-    final d = randRange(rnd, 0.07, 0.14);
+    final (lo, hi) =
+        [(0.15, 0.25), (0.08, 0.14), (0.05, 0.08), (0.03, 0.05)][difficulty];
+    final d = randRange(rnd, lo, hi);
     _ball = wantTarget ? _gap * (1 - d) : _gap * (1 + d);
     _target = wantTarget;
   }
@@ -211,7 +206,7 @@ class BallFitsGame extends MiniGame {
   void render(Canvas canvas, Size size) {
     final m = SquareMap(size);
     const floorY = 0.85, blockH = 0.3;
-    final block = Paint()..color = const Color(0xFF8C7CF0);
+    final block = Paint()..color = const Color(0xFF5B4BC4);
     final gapX = 0.66;
     canvas.drawRect(
         Rect.fromPoints(m.p(0.35, floorY - blockH), m.p(gapX - _gap / 2, floorY)),
@@ -224,6 +219,6 @@ class BallFitsGame extends MiniGame {
           ..color = _line
           ..strokeWidth = m.l(0.01));
     canvas.drawCircle(m.p(0.16, floorY - _ball / 2), m.l(_ball / 2),
-        Paint()..color = const Color(0xFFFFD25C));
+        Paint()..color = const Color(0xFFE53950));
   }
 }

@@ -119,8 +119,12 @@ class PlusMinusGame extends MiniGame {
 
   @override
   void nextFrame(Random rnd, bool wantTarget) {
-    final total = 9 + rnd.nextInt(4) * 2; // 홀수 → 동점 없음
-    final diff = 1 + rnd.nextInt(2) * 2; // 1 또는 3 차이
+    final total = 7 + difficulty * 2 + rnd.nextInt(2) * 2; // 홀수 → 동점 없음
+    final diff = switch (difficulty) {
+      0 => 3 + rnd.nextInt(2) * 2, // 3 또는 5 차이
+      3 => 1,
+      _ => 1 + rnd.nextInt(2) * 2, // 1 또는 3 차이
+    };
     final more = (total + diff) ~/ 2;
     final plus = wantTarget ? more : total - more;
     final cells = randomCells(rnd, 6, 3, total);
@@ -135,7 +139,7 @@ class PlusMinusGame extends MiniGame {
       drawText(canvas, isPlus ? '+' : '−',
           Offset(pos.dx * size.width, pos.dy * size.height),
           size: fs,
-          color: isPlus ? const Color(0xFF8CFF7A) : const Color(0xFFFF5C8A),
+          color: isPlus ? const Color(0xFF2EAD4B) : const Color(0xFFE53950),
           weight: FontWeight.w900);
     }
   }
@@ -153,10 +157,12 @@ class FindCircleGame extends MiniGame {
   String get hint => '동그라미가 보이면!';
   @override
   bool get isTarget => _target;
+  @override
+  bool get isShort => true;
 
   @override
   void nextFrame(Random rnd, bool wantTarget) {
-    final n = 6 + rnd.nextInt(4);
+    final n = 4 + difficulty * 2 + rnd.nextInt(3);
     final cells = randomCells(rnd, 5, 3, n);
     final others =
         ShapeType.values.where((t) => t != ShapeType.circle).toList();
@@ -199,15 +205,15 @@ class CountShapesGame extends MiniGame {
   @override
   void nextFrame(Random rnd, bool wantTarget) {
     _type = pick(rnd, ShapeType.values);
-    final n = 3 + rnd.nextInt(6);
-    final distractors = 1 + rnd.nextInt(3);
+    final n = 2 + difficulty + rnd.nextInt(5);
+    final distractors = 1 + rnd.nextInt(3 + difficulty);
     final others = ShapeType.values.where((t) => t != _type).toList();
     final cells = randomCells(rnd, 6, 3, n + distractors);
     _shapes = [
       for (var i = 0; i < n + distractors; i++)
         (cells[i], i < n ? _type : pick(rnd, others), rnd.nextInt(4)),
     ];
-    _claim = wantTarget ? n : (rnd.nextBool() || n <= 3 ? n + 1 : n - 1);
+    _claim = wantTarget ? n : (rnd.nextBool() || n <= 2 ? n + 1 : n - 1);
     _target = wantTarget;
   }
 
@@ -217,7 +223,7 @@ class CountShapesGame extends MiniGame {
     final labelY = size.height * top / 2;
     final lr = size.height * 0.07;
     drawShape(canvas, _type, Offset(size.width / 2 - lr * 1.6, labelY), lr,
-        Colors.white);
+        ink);
     drawText(canvas, '× $_claim', Offset(size.width / 2 + lr * 1.2, labelY),
         size: lr * 2);
     final area = Size(size.width, size.height * (1 - top));
@@ -305,7 +311,7 @@ class SadFaceGame extends MiniGame {
 
   @override
   void nextFrame(Random rnd, bool wantTarget) {
-    final n = 6 + rnd.nextInt(5);
+    final n = 5 + difficulty * 2 + rnd.nextInt(3);
     final cells = randomCells(rnd, 6, 3, n);
     _faces = [for (var i = 0; i < n; i++) (cells[i], wantTarget && i == 0)];
     _target = wantTarget;
@@ -337,13 +343,12 @@ class SadFaceGame extends MiniGame {
 // ───────────────────────── 흰색 ─────────────────────────
 
 class WhiteGame extends MiniGame {
+  // 난이도가 높을수록 흰색에 더 가까운 색
   static const _nearWhite = [
-    Color(0xFFFFF4D6),
-    Color(0xFFE8F1FF),
-    Color(0xFFFFE6EE),
-    Color(0xFFE9FFE6),
-    Color(0xFFDDDDDD),
-    Color(0xFFF3E8FF),
+    [Color(0xFFFFE08A), Color(0xFFBFD8FF), Color(0xFFFFC2D1), Color(0xFFC8F5C0)],
+    [Color(0xFFFFF0C4), Color(0xFFE0ECFF), Color(0xFFFFE0EA), Color(0xFFE2FBDD)],
+    [Color(0xFFFFF8E6), Color(0xFFEFF5FF), Color(0xFFFFF0F4), Color(0xFFF0FFEE)],
+    [Color(0xFFFFFCF2), Color(0xFFF7FAFF), Color(0xFFFFF8FA), Color(0xFFF8FFF7)],
   ];
 
   bool _target = false;
@@ -355,10 +360,12 @@ class WhiteGame extends MiniGame {
   String get hint => '완전히 하얀색일 때!';
   @override
   bool get isTarget => _target;
+  @override
+  bool get isShort => true;
 
   @override
   void nextFrame(Random rnd, bool wantTarget) {
-    _color = wantTarget ? Colors.white : pick(rnd, _nearWhite);
+    _color = wantTarget ? Colors.white : pick(rnd, _nearWhite[difficulty]);
     _target = wantTarget;
   }
 
@@ -461,7 +468,7 @@ class LineUpGame extends MiniGame {
         final color = switch (v) {
           1 => const Color(0xFFFF4D4D),
           2 => const Color(0xFFFFD84D),
-          _ => const Color(0xFF17123A),
+          _ => boardColor,
         };
         canvas.drawCircle(
             Offset(ox + (x + 0.5) * cell, oy + (y + 0.5) * cell),

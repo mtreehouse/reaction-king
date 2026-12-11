@@ -31,6 +31,29 @@ abstract class MiniGame {
 
   /// 움직이는 모드용. 플레이 중에만 호출된다.
   void update(double dt) {}
+
+  /// 난이도 0(쉬움)~3(미친). 만든 직후 게임이 넣어 준다.
+  int difficulty = 1;
+
+  /// 단순 반응 모드(흰색, 원 찾기 등). '짧은 모드 늘리기' 설정에 쓰인다.
+  bool get isShort => false;
+}
+
+/// 판 위의 기본 글자색 (밝은 판 위의 검정)
+const ink = Color(0xFF151515);
+
+/// 게임판 바탕색 (밝은 회색)
+const boardColor = Color(0xFFE6E6E6);
+const inkMuted = Color(0xFF707070);
+
+/// 같으면 1, 다르면 난이도에 따라 차이가 줄어드는 배율.
+/// 쉬움 18~25%, 보통 12~18%, 어려움 8~12%, 미친 5~8%
+double diffRatio(Random rnd, bool same, int difficulty) {
+  if (same) return 1;
+  const ranges = [(0.18, 0.25), (0.12, 0.18), (0.08, 0.12), (0.05, 0.08)];
+  final (lo, hi) = ranges[difficulty.clamp(0, 3)];
+  final d = lo + rnd.nextDouble() * (hi - lo);
+  return rnd.nextBool() ? 1 + d : 1 - d;
 }
 
 T pick<T>(Random rnd, List<T> list) => list[rnd.nextInt(list.length)];
@@ -45,7 +68,7 @@ void drawText(
   String text,
   Offset center, {
   double size = 32,
-  Color color = Colors.white,
+  Color color = ink,
   FontWeight weight = FontWeight.w800,
   double maxWidth = 2000,
 }) {
@@ -57,12 +80,28 @@ void drawText(
         color: color,
         fontWeight: weight,
         height: 1.1,
+        fontFamily: 'Roboto', // 기기 기본 글꼴 (한글은 시스템 글꼴로 대체됨)
+        fontFamilyFallback: const ['NotoColorEmoji'],
       ),
     ),
     textAlign: TextAlign.center,
     textDirection: TextDirection.ltr,
   )..layout(maxWidth: maxWidth);
   tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
+}
+
+/// 이모지를 그린다. [silhouette]이면 검은 실루엣으로 (원본 게임처럼).
+void drawEmoji(Canvas canvas, String emoji, Offset center, double size,
+    {bool silhouette = true}) {
+  if (!silhouette) {
+    drawText(canvas, emoji, center, size: size);
+    return;
+  }
+  final bounds = Rect.fromCenter(center: center, width: size * 2, height: size * 2);
+  canvas.saveLayer(
+      bounds, Paint()..colorFilter = const ColorFilter.mode(ink, BlendMode.srcIn));
+  drawText(canvas, emoji, center, size: size);
+  canvas.restore();
 }
 
 /// 정사각형 작업 영역: 반쪽 화면 가운데의 min(w,h) 정사각형.
@@ -85,10 +124,10 @@ class SquareMap {
 enum ShapeType { circle, square, triangle, diamond, hexagon, star }
 
 const shapeColors = [
-  Color(0xFFFF5C8A),
-  Color(0xFF5CC8FF),
-  Color(0xFFFFD25C),
-  Color(0xFF8CFF7A),
+  Color(0xFFE53950),
+  Color(0xFF1E7FE0),
+  Color(0xFFF2B705),
+  Color(0xFF2EAD4B),
 ];
 
 void drawShape(Canvas canvas, ShapeType type, Offset c, double r, Color color) {
@@ -158,7 +197,8 @@ List<Offset> randomCells(Random rnd, int cols, int rows, int count) {
   return cells.take(count).map((o) {
     final jx = (rnd.nextDouble() - 0.5) * 0.3 / cols;
     final jy = (rnd.nextDouble() - 0.5) * 0.3 / rows;
-    return Offset(o.dx + jx, o.dy + jy);
+    // 가장자리에서 잘리지 않도록 안쪽 86% 영역에만 놓는다
+    return Offset(0.07 + (o.dx + jx) * 0.86, 0.07 + (o.dy + jy) * 0.86);
   }).toList();
 }
 

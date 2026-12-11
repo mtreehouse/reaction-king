@@ -6,7 +6,7 @@ import 'minigame.dart';
 
 // 움직이는 모드와 길찾기 모드
 
-const _line = Color(0xFFF4F1FF);
+const _line = ink;
 
 // ───────────────────────── 부딪히는 도형 ─────────────────────────
 
@@ -31,7 +31,7 @@ class CollideGame extends MiniGame {
 
   Offset _randVel(Random rnd) {
     final a = rnd.nextDouble() * 2 * pi;
-    final s = randRange(rnd, 0.22, 0.34);
+    final s = randRange(rnd, 0.22, 0.34) * (0.8 + difficulty * 0.2);
     return Offset(cos(a) * s, sin(a) * s);
   }
 
@@ -76,10 +76,10 @@ class CollideGame extends MiniGame {
   @override
   void render(Canvas canvas, Size size) {
     final m = SquareMap(size);
-    const colors = [Color(0xFFFF5C8A), Color(0xFF5CC8FF)];
+    const colors = [Color(0xFFE53950), Color(0xFF1E7FE0)];
     for (var i = _movers.length - 1; i >= 0; i--) {
       final p = _pos(i);
-      final color = i < 2 ? colors[i] : const Color(0xFF6B6690);
+      final color = i < 2 ? colors[i] : const Color(0xFFA0A0A0);
       canvas.drawCircle(m.p(p.dx, p.dy), m.l(_r), Paint()..color = color);
     }
   }
@@ -89,7 +89,7 @@ class CollideGame extends MiniGame {
 
 class AlignBarsGame extends MiniGame {
   static const _amp = 0.36; // 흔들림 폭
-  static const _zone = 0.1; // 초록 구역 반폭
+  double get _zone => [0.13, 0.1, 0.08, 0.06][difficulty]; // 초록 구역 반폭
   static const _omega = 2 * pi / 4.0; // 4초 주기
 
   bool _target = false;
@@ -145,7 +145,7 @@ class AlignBarsGame extends MiniGame {
               Rect.fromCenter(
                   center: m.p(x, y), width: m.l(0.05), height: m.l(0.16)),
               Radius.circular(m.l(0.015))),
-          Paint()..color = const Color(0xFFFFD25C));
+          Paint()..color = ink);
     }
   }
 }
@@ -153,7 +153,7 @@ class AlignBarsGame extends MiniGame {
 // ───────────────────────── 카운트다운 ─────────────────────────
 
 class CountdownGame extends MiniGame {
-  static const _step = 0.65;
+  double get _step => [0.8, 0.65, 0.5, 0.4][difficulty];
   static const _window = 0.9;
 
   bool _target = false;
@@ -167,6 +167,8 @@ class CountdownGame extends MiniGame {
   String get hint => '0이 되면! (멈추면 누르지 마세요)';
   @override
   bool get isTarget => _target;
+  @override
+  bool get isShort => true;
   @override
   double get frameSeconds => _from * _step + _window + 0.2;
 
@@ -231,7 +233,8 @@ class CountdownGame extends MiniGame {
 // ───────────────────────── 쥐와 치즈 ─────────────────────────
 
 class MouseCheeseGame extends MiniGame {
-  static const _cols = 9, _rows = 5;
+  int get _cols => [7, 9, 11, 13][difficulty];
+  int get _rows => [4, 5, 6, 7][difficulty];
 
   bool _target = false;
   List<List<bool>> _open = [];
@@ -259,7 +262,7 @@ class MouseCheeseGame extends MiniGame {
     final cell = min(size.width / _cols, size.height / _rows) * 0.96;
     final ox = (size.width - cell * _cols) / 2;
     final oy = (size.height - cell * _rows) / 2;
-    final wall = Paint()..color = const Color(0xFF8C7CF0);
+    final wall = Paint()..color = ink;
     for (var y = 0; y < _rows; y++) {
       for (var x = 0; x < _cols; x++) {
         if (_open[y][x]) continue;
@@ -281,7 +284,8 @@ class MouseCheeseGame extends MiniGame {
 // ───────────────────────── 땅굴 (파란 점 연결) ─────────────────────────
 
 class DiggerGame extends MiniGame {
-  static const _cols = 10, _rows = 6;
+  int get _cols => [8, 10, 12, 14][difficulty];
+  int get _rows => [5, 6, 7, 8][difficulty];
 
   bool _target = false;
   List<List<bool>> _open = [];
