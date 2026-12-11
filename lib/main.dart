@@ -43,18 +43,19 @@ class MenuScreen extends StatefulWidget {
 
 class _MenuScreenState extends State<MenuScreen> {
   int players = 4;
-  int target = 5;
+  int rounds = 10; // 0이면 고른 모드 전부
+  int pointsPerMode = 2;
   int difficulty = 1;
   final Set<String> selected = allModes.map((m) => m.id).toSet();
 
-  static const _diffNames = ['쉬움', '보통', '어려움'];
-  static const _diffSeconds = [1.6, 1.2, 0.85];
+  static const _diffNames = ['쉬움', '보통', '어려움', '매우 어려움'];
 
   void _start() {
     final config = GameConfig(
       players: players,
-      targetScore: target,
-      frameSeconds: _diffSeconds[difficulty],
+      rounds: rounds,
+      pointsPerMode: pointsPerMode,
+      difficulty: difficulty,
       modes: allModes.where((m) => selected.contains(m.id)).toList(),
     );
     Navigator.of(context).push(
@@ -127,12 +128,17 @@ class _MenuScreenState extends State<MenuScreen> {
                   _choices<int>([2, 3, 4], players, (v) => '$v명',
                       (v) => players = v)),
               _section(
-                  '목표 점수',
-                  _choices<int>([3, 5, 7, 10], target, (v) => '$v점',
-                      (v) => target = v)),
+                  '게임 수',
+                  _choices<int>([5, 10, 15, 0], rounds,
+                      (v) => v == 0 ? '고른 모드 전부' : '$v개',
+                      (v) => rounds = v)),
+              _section(
+                  '모드당 정답 수 (빠른 모드는 +1)',
+                  _choices<int>([1, 2, 3], pointsPerMode, (v) => '$v번',
+                      (v) => pointsPerMode = v)),
               _section(
                   '난이도',
-                  _choices<int>([0, 1, 2], difficulty, (v) => _diffNames[v],
+                  _choices<int>([0, 1, 2, 3], difficulty, (v) => _diffNames[v],
                       (v) => difficulty = v)),
               _section(
                 '게임 모드 (${selected.length}/${allModes.length})',
@@ -243,11 +249,17 @@ class GameOverOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final w = game.winner ?? 0;
-    final color = AppColors.players[w];
-    final title = Text('P${w + 1} 승리!',
+    final winners = game.winners;
+    final draw = winners.length != 1;
+    final color = draw ? AppColors.text : AppColors.players[winners.first];
+    final title = Text(
+        draw ? '무승부!' : 'P${winners.first + 1} 승리!',
         style: TextStyle(
             fontSize: 44, fontWeight: FontWeight.w900, color: color));
+
+    // 점수 높은 순
+    final order = [for (var i = 0; i < game.scores.length; i++) i]
+      ..sort((a, b) => game.scores[b].compareTo(game.scores[a]));
 
     return Container(
       color: Colors.black.withValues(alpha: 0.6),
@@ -269,14 +281,13 @@ class GameOverOverlay extends StatelessWidget {
             RotatedBox(quarterTurns: 2, child: title), // 맞은편 플레이어용
             const SizedBox(height: 12),
             title,
-            const SizedBox(height: 8),
-            Text(
-              [
-                for (var i = 0; i < game.scores.length; i++)
-                  'P${i + 1}: ${game.scores[i]}'
-              ].join('   '),
-              style: const TextStyle(color: Color(0xFFB9B2E6)),
-            ),
+            const SizedBox(height: 12),
+            for (final i in order)
+              Text('P${i + 1}   ${game.scores[i]}점',
+                  style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.players[i])),
             const SizedBox(height: 24),
             Row(
               mainAxisSize: MainAxisSize.min,

@@ -17,7 +17,6 @@ class PlayerButton extends PositionComponent
 
   double flash = 0;
   Color flashColor = Colors.white;
-  double lock = 0;
   double press = 0;
   String? popText;
   double popTime = 0;
@@ -41,7 +40,6 @@ class PlayerButton extends PositionComponent
   void update(double dt) {
     super.update(dt);
     flash = max(0, flash - dt * 2.5);
-    lock = max(0, lock - dt);
     press = max(0, press - dt * 6);
     popTime = max(0, popTime - dt);
   }
@@ -51,8 +49,9 @@ class PlayerButton extends PositionComponent
     final shrink = 10 + press * 6;
     final rect = size.toRect().deflate(shrink);
     final rr = RRect.fromRectAndRadius(rect, const Radius.circular(28));
-    final locked = lock > 0;
-    final base = locked ? color.withValues(alpha: 0.25) : color;
+    // 문제가 나오는 동안만 버튼이 밝다
+    final active = game.phase == Phase.playing;
+    final base = active ? color : color.withValues(alpha: 0.45);
 
     // 네온 글로우
     canvas.drawRRect(
@@ -83,26 +82,17 @@ class PlayerButton extends PositionComponent
         Offset(rect.left + 40, rect.center.dy),
         size: 24, color: dark, weight: FontWeight.w900);
 
-    // 점수 점(목표 점수만큼)
-    final target = game.config.targetScore;
-    final score = game.scores[index];
-    const pipR = 8.0;
-    const gap = 24.0;
-    final startX = rect.center.dx - (target - 1) * gap / 2;
-    for (var i = 0; i < target; i++) {
-      final c = Offset(startX + i * gap, rect.center.dy);
-      if (i < score) {
-        canvas.drawCircle(c, pipR, Paint()..color = dark);
-      } else {
-        canvas.drawCircle(
-          c,
-          pipR,
-          Paint()
-            ..color = dark
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 2,
-        );
-      }
+    // 현재 점수
+    drawText(canvas, '${game.scores[index]}', rect.center,
+        size: 44, color: dark, weight: FontWeight.w900);
+
+    // 할 일 (원본처럼 버튼 안쪽 가장자리, 판 쪽에 표시)
+    if (game.playlist.isNotEmpty &&
+        (game.phase == Phase.playing || game.phase == Phase.result)) {
+      drawText(canvas, game.current.hint,
+          Offset(rect.center.dx, rect.top + 22),
+          size: 15, color: dark, weight: FontWeight.w800,
+          maxWidth: rect.width - 24);
     }
 
     // +1 / −1 팝업
@@ -111,12 +101,6 @@ class PlayerButton extends PositionComponent
       drawText(canvas, popText!,
           Offset(rect.right - 44, rect.center.dy - (1 - t) * 14),
           size: 30, color: dark.withValues(alpha: t), weight: FontWeight.w900);
-    }
-
-    if (locked) {
-      drawText(canvas, '너무 빨라요!',
-          Offset(rect.center.dx, rect.top + 18),
-          size: 14, color: Colors.white, weight: FontWeight.w700);
     }
   }
 }

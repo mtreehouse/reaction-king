@@ -29,7 +29,18 @@ class ModeInfo {
   final String name;
   final ModeCategory category;
   final MiniGame Function() create;
+
+  /// 원본에서 "빠른 모드"로 분류된 모드. 한 판에 정답이 1번 더 필요하다.
+  bool get quick => quickModeIds.contains(id);
 }
+
+/// 원본의 빠른 모드 목록(보고 바로 판단하는 모드).
+/// 계산·상식·착시처럼 생각이 필요한 모드는 빠지고, 이 모드들은 정답 수가 1 늘어난다.
+const quickModeIds = {
+  'white', 'stroop', 'three', 'maze', 'circle', 'sad', 'collide', 'line3',
+  'line4', 'plusminus', 'animal', 'fly', 'human', 'vehicle', 'ball', 'digger',
+  'panda',
+};
 
 final List<ModeInfo> allModes = [
   // 글자·상식

@@ -1,33 +1,100 @@
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/painting.dart';
 
+import '../../theme.dart';
 import 'minigame.dart';
 
-// 도형·기호·보드 계열 미니게임
+// 도형·기호·보드 계열 미니게임.
+// 좌표는 원본과 같은 논리 단위(판 높이 = 320)로 계산하고 그릴 때 s(= size.height / 320)를 곱한다.
 
 typedef _Combo = (ShapeType, int); // (모양, 색 번호)
 
-List<_Combo> _allCombos(Random rnd) => [
-      for (final t in ShapeType.values)
-        for (var c = 0; c < shapeColors.length; c++) (t, c),
-    ]..shuffle(rnd);
+/// 원본에서 몇 초 동안 정답이 안 나올 수 있는 모드는 이 시간이 지나면 정답을 만들어 준다.
+const _forceAfter = 11.5;
 
-void _drawRow(Canvas canvas, Size size, List<_Combo> items, {int rows = 1}) {
-  final cols = (items.length / rows).ceil();
-  final r = min(size.width / cols, size.height / rows) * 0.32;
-  for (var i = 0; i < items.length; i++) {
-    final cx = size.width * ((i % cols) + 0.5) / cols;
-    final cy = size.height * ((i ~/ cols) + 0.5) / rows;
-    drawShape(canvas, items[i].$1, Offset(cx, cy), r, shapeColors[items[i].$2]);
+/// 칸·우물 배경 (원본 darkish / darkdarkish 자리)
+const _white = Color(0xFFFFFFFF);
+const _black = Color(0xFF000000);
+const _slotColor = Color(0xFF2B2459);
+const _wellColor = Color(0xFF0C0920);
+const _purple = Color(0xFFC08CFF);
+const _orange = Color(0xFFFF9F43);
+
+/// 한 칸짜리 아이콘 종류 (ThreeItems·FiveDifferent 공용)
+const _icons = <(ShapeType, Color)>[
+  (ShapeType.circle, Color(0xFFFF5C8A)),
+  (ShapeType.square, Color(0xFF5CC8FF)),
+  (ShapeType.triangle, Color(0xFFFFD25C)),
+  (ShapeType.star, Color(0xFF8CFF7A)),
+  (ShapeType.diamond, _purple),
+  (ShapeType.hexagon, _orange),
+];
+
+void _drawTurned(Canvas canvas, ShapeType type, Offset c, double r, Color color,
+    double angle) {
+  if (angle == 0) {
+    drawShape(canvas, type, c, r, color);
+    return;
   }
+  canvas.save();
+  canvas.translate(c.dx, c.dy);
+  canvas.rotate(angle);
+  drawShape(canvas, type, Offset.zero, r, color);
+  canvas.restore();
 }
 
-// ───────────────────────── 같은 모양 2개 ─────────────────────────
+/// 원본 ThreeItems·FiveDifferent·Dice의 가운데 2열 × 3칸 배치.
+/// 0~2번은 왼쪽(논리 x가 작은 쪽) 열 위→아래, 3~5번은 오른쪽 열. 칸의 왼쪽 위 좌표와 한 변.
+(List<Offset>, double) _slotLayout(Size size) {
+  final s = size.height / 320;
+  final side = min((size.width - 18 * s) / 2, (size.height - 104 * s) / 3);
+  final gap = 6 * s;
+  final cx = size.width / 2;
+  final top = size.height / 2 - (3 * side + 2 * gap) / 2;
+  return (
+    [
+      for (var i = 0; i < 3; i++) Offset(cx - 3 * s - side, top + i * (side + gap)),
+      for (var i = 0; i < 3; i++) Offset(cx + 3 * s, top + i * (side + gap)),
+    ],
+    side,
+  );
+}
 
+void _drawSlot(Canvas canvas, Offset topLeft, double side, double s) {
+  canvas.drawRRect(
+    RRect.fromRectAndRadius(
+        topLeft & Size(side, side), Radius.circular(5 * s)),
+    Paint()..color = _slotColor,
+  );
+}
+
+// ───────────────────────── 같은 모양 2개 (Pairs) ─────────────────────────
+
+class _Lane {
+  List<int> kind = [];
+  List<double> angle = []; // 도
+  List<int> spin = []; // 프레임마다 spin/10 도
+  double y = 0;
+  double speed = 0;
+}
+
+/// 원본 Pairs: 가운데 두 줄(가운데 ±50)에 아이콘 4개씩이 서로 반대 방향으로 흘러가며 돈다.
+/// 새 아이콘은 1/6 확률(마지막 허용 뒤 7~20초 사이엔 1/2)로만 짝을 만들 수 있다.
+/// 화면에 보이는 아이콘 중 같은 것이 2개 있으면 정답.
 class PairShapesGame extends MiniGame {
+  static const _iconSize = 64.0, _iconGap = 20.0, _laneOffset = 50.0;
+  static const _step = _iconSize + _iconGap;
+  static const _perLane = 320 ~/ (64 + 20) + 1; // 4
+  static final List<_Combo> _kinds = [
+    for (final t in ShapeType.values)
+      for (var c = 0; c < 3; c++) (t, c),
+  ]; // 원본 아이콘 18종
+
+  final _lanes = [_Lane(), _Lane()]; // 0: +y로 흐름(원본 upper), 1: −y로 흐름(lower)
+  int _maxLaneSpeed = 10;
+  double _clock = 0, _lastAllow = 0, _quiet = 0;
   bool _target = false;
-  List<_Combo> _items = [];
 
   @override
   String get title => '같은 모양 2개';
@@ -37,78 +104,302 @@ class PairShapesGame extends MiniGame {
   bool get isTarget => _target;
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    final all = _allCombos(rnd);
-    _items = wantTarget
-        ? ([all[0], all[1], all[2], all[0]]..shuffle(rnd))
-        : all.take(4).toList();
-    _target = wantTarget;
+  void init(Random rnd) {
+    _maxLaneSpeed = const [10, 20, 60, 70][difficulty.clamp(0, 3)];
   }
 
   @override
-  void render(Canvas canvas, Size size) => _drawRow(canvas, size, _items);
+  void startRound(Random rnd) {
+    // 원본은 짝이 없을 때까지 다시 뽑는다. 서로 다른 8개를 고르는 것과 같다.
+    final kinds = List.generate(_kinds.length, (i) => i)..shuffle(rnd);
+    for (var l = 0; l < 2; l++) {
+      final lane = _lanes[l];
+      lane.kind = [for (var i = 0; i < _perLane; i++) kinds[l * _perLane + i]];
+      lane.angle = [for (var i = 0; i < _perLane; i++) rnd.nextInt(360).toDouble()];
+      lane.spin = [for (var i = 0; i < _perLane; i++) rnd.nextInt(11) - 5];
+    }
+    _lanes[0]
+      ..y = -_step
+      ..speed = (rnd.nextInt(_maxLaneSpeed - 5) + 10).toDouble();
+    _lanes[1]
+      ..y = 0
+      ..speed = -(rnd.nextInt(_maxLaneSpeed - 5) + 10).toDouble();
+    _target = false;
+    _quiet = 0;
+  }
+
+  /// 아이콘 중심(논리 y)에 따른 불투명도. 판 가장자리 40 단위에서 서서히 나타나고 사라진다.
+  static double _alpha(double c) {
+    if (c <= -10 || c >= 330) return 0;
+    if (c < 30) return (10 + c) / 40;
+    if (c > 290) return (330 - c) / 40;
+    return 1;
+  }
+
+  double _center(_Lane lane, int i) => lane.y + i * _step + _iconSize / 2;
+
+  /// 같은 아이콘 쌍의 수. [visibleOnly]면 눈에 보이는 아이콘만 센다.
+  int _pairs({required bool visibleOnly}) {
+    final seen = <int, int>{};
+    var pairs = 0;
+    for (final lane in _lanes) {
+      for (var i = 0; i < lane.kind.length; i++) {
+        final k = lane.kind[i];
+        if (k < 0) continue;
+        if (visibleOnly && _alpha(_center(lane, i)) < 0.35) continue;
+        final n = seen[k] ?? 0;
+        pairs += n;
+        seen[k] = n + 1;
+      }
+    }
+    return pairs;
+  }
+
+  void _newItem(Random rnd, _Lane lane, int idx) {
+    var allow = rnd.nextInt(6) == 1;
+    final since = _clock - _lastAllow;
+    if (since > 7 && since < 20) allow = rnd.nextInt(2) == 1;
+    lane.angle[idx] = rnd.nextInt(360).toDouble();
+    lane.spin[idx] = rnd.nextInt(11) - 5;
+    lane.kind[idx] = -1;
+    if (_quiet >= _forceAfter) {
+      // 보장: 같은 줄에서 한동안 화면에 남을 아이콘(1·2번)과 똑같이 만든다
+      lane.kind[idx] = lane.kind[1 + rnd.nextInt(2)];
+      _lastAllow = _clock;
+      return;
+    }
+    final before = _pairs(visibleOnly: false);
+    lane.kind[idx] = rnd.nextInt(_kinds.length);
+    if (allow) {
+      _lastAllow = _clock;
+      return;
+    }
+    for (var tries = 0;
+        tries < 200 && _pairs(visibleOnly: false) > before;
+        tries++) {
+      lane.kind[idx] = rnd.nextInt(_kinds.length);
+    }
+  }
+
+  @override
+  void update(double dt, Random rnd) {
+    _clock += dt;
+    final f = dt * 30;
+    for (final lane in _lanes) {
+      lane.y += lane.speed / 5 * f;
+      for (var i = 0; i < lane.angle.length; i++) {
+        lane.angle[i] = (lane.angle[i] + lane.spin[i] / 10 * f) % 360;
+      }
+    }
+    final up = _lanes[0], down = _lanes[1];
+    while (up.y > 0) {
+      for (var i = _perLane - 1; i > 0; i--) {
+        up.kind[i] = up.kind[i - 1];
+        up.angle[i] = up.angle[i - 1];
+        up.spin[i] = up.spin[i - 1];
+      }
+      up.y -= _step;
+      _newItem(rnd, up, 0);
+    }
+    while (down.y < -_step) {
+      for (var i = 0; i < _perLane - 1; i++) {
+        down.kind[i] = down.kind[i + 1];
+        down.angle[i] = down.angle[i + 1];
+        down.spin[i] = down.spin[i + 1];
+      }
+      down.y += _step;
+      _newItem(rnd, down, _perLane - 1);
+    }
+    _target = _pairs(visibleOnly: true) > 0;
+    _quiet = _target ? 0 : _quiet + dt;
+  }
+
+  @override
+  void render(Canvas canvas, Size size) {
+    final s = size.height / 320;
+    for (var l = 0; l < 2; l++) {
+      final lane = _lanes[l];
+      final x = size.width / 2 + (l == 0 ? _laneOffset : -_laneOffset) * s;
+      for (var i = 0; i < lane.kind.length; i++) {
+        final k = lane.kind[i];
+        if (k < 0) continue;
+        final c = _center(lane, i);
+        final a = _alpha(c);
+        if (a <= 0) continue;
+        final (type, color) = _kinds[k];
+        _drawTurned(canvas, type, Offset(x, c * s), 26 * s,
+            shapeColors[color].withValues(alpha: a), lane.angle[i] * pi / 180);
+      }
+    }
+  }
 }
 
-// ───────────────────────── 같은 모양 3개 ─────────────────────────
+// ───────────────────────── 같은 모양 3개 (ThreeItems) ─────────────────────────
 
-class ThreeSameGame extends MiniGame {
-  bool _target = false;
-  List<_Combo> _items = [];
+/// 원본 ThreeItems: 가운데 2열 × 3칸, 아이콘 5종. 시작은 2칸만 차 있고
+/// roundDelay마다 다음 칸(가장 오래된 칸)에 새 아이콘이 들어온다. 같은 아이콘이 3개 이상이면 정답.
+/// 각 열의 아이콘은 가까운 플레이어 쪽을 향해 돌아가 있다.
+class ThreeSameGame extends TimedMiniGame {
+  static const _kindCount = 5;
+  final _items = List.filled(6, -1);
+  int _cursor = 0;
+  int _delay = 1000;
+  double _quiet = 0;
 
   @override
   String get title => '같은 모양 3개';
   @override
-  String get hint => '모양·색이 똑같은 3개가 있을 때!';
-  @override
-  bool get isTarget => _target;
+  String get hint => '같은 모양이 3개 있을 때!';
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    final all = _allCombos(rnd);
-    _items = wantTarget
-        ? [all[0], all[0], all[0], all[1], all[2], all[3]]
-        : [all[0], all[0], all[1], all[1], all[2], all[3]]; // 2개짜리 함정
-    _items.shuffle(rnd);
-    _target = wantTarget;
+  void init(Random rnd) {
+    _delay = const [1500, 900, 500, 200][difficulty.clamp(0, 3)];
+  }
+
+  bool _hasThree() {
+    final counts = List.filled(_kindCount, 0);
+    for (final k in _items) {
+      if (k >= 0 && ++counts[k] >= 3) return true;
+    }
+    return false;
   }
 
   @override
-  void render(Canvas canvas, Size size) =>
-      _drawRow(canvas, size, _items, rows: 2);
+  void startRound(Random rnd) {
+    _items.fillRange(0, 6, -1);
+    _items[0] = rnd.nextInt(_kindCount);
+    _items[1] = rnd.nextInt(_kindCount);
+    _cursor = 2;
+    target = false;
+    _quiet = 0;
+    timer(_delay, progress: true);
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    var kind = rnd.nextInt(_kindCount);
+    if (_quiet >= _forceAfter) {
+      // 보장: 다른 칸에 가장 많이 있는 아이콘을 넣는다 (몇 번이면 3개가 된다)
+      final counts = List.filled(_kindCount, 0);
+      for (var i = 0; i < 6; i++) {
+        if (i != _cursor && _items[i] >= 0) counts[_items[i]]++;
+      }
+      kind = counts.indexOf(counts.reduce(max));
+    }
+    _items[_cursor] = kind;
+    _cursor = (_cursor + 1) % 6;
+    target = _hasThree();
+    timer(_delay, progress: true);
+  }
+
+  @override
+  void tick(double dt, Random rnd) {
+    _quiet = target ? 0 : _quiet + dt;
+  }
+
+  @override
+  void render(Canvas canvas, Size size) {
+    final s = size.height / 320;
+    final (slots, side) = _slotLayout(size);
+    for (var i = 0; i < 6; i++) {
+      _drawSlot(canvas, slots[i], side, s);
+      final k = _items[i];
+      if (k < 0) continue;
+      final (type, color) = _icons[k];
+      _drawTurned(canvas, type, slots[i] + Offset(side / 2, side / 2),
+          side * 0.34, color, i < 3 ? pi / 2 : -pi / 2);
+    }
+  }
 }
 
-// ───────────────────────── 서로 다른 5개 ─────────────────────────
+// ───────────────────────── 서로 다른 5개 (FiveDifferent) ─────────────────────────
 
-class FiveDifferentGame extends MiniGame {
-  bool _target = false;
-  List<_Combo> _items = [];
+/// 원본 FiveDifferent: ThreeItems와 같은 2열 × 3칸, 아이콘 6종.
+/// 시작은 2칸, roundDelay마다 한 칸씩 바뀐다. 서로 다른 아이콘이 5종 이상 보이면 정답.
+class FiveDifferentGame extends TimedMiniGame {
+  static const _kindCount = 6;
+  final _items = List.filled(6, -1);
+  int _cursor = 0;
+  int _delay = 1000;
+  double _quiet = 0;
 
   @override
   String get title => '다 다른 모양';
   @override
-  String get hint => '5개 모양이 전부 다를 때!';
-  @override
-  bool get isTarget => _target;
+  String get hint => '서로 다른 모양이 5개 이상일 때!';
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    final types = [...ShapeType.values]..shuffle(rnd);
-    final chosen = types.take(5).toList();
-    if (!wantTarget) chosen[4] = chosen[rnd.nextInt(4)];
-    chosen.shuffle(rnd);
-    _items = [for (final t in chosen) (t, rnd.nextInt(shapeColors.length))];
-    _target = wantTarget;
+  void init(Random rnd) {
+    _delay = const [1500, 900, 750, 500][difficulty.clamp(0, 3)];
   }
 
   @override
-  void render(Canvas canvas, Size size) => _drawRow(canvas, size, _items);
+  void startRound(Random rnd) {
+    _items.fillRange(0, 6, -1);
+    _items[0] = rnd.nextInt(_kindCount);
+    _items[1] = rnd.nextInt(_kindCount);
+    _cursor = 2;
+    target = false;
+    _quiet = 0;
+    timer(_delay, progress: true);
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    var kind = rnd.nextInt(_kindCount);
+    if (_quiet >= _forceAfter) {
+      // 보장: 다른 칸에 없는 아이콘을 넣는다 (서로 다른 종류 수가 줄지 않고 늘어난다)
+      final others = {
+        for (var i = 0; i < 6; i++)
+          if (i != _cursor && _items[i] >= 0) _items[i],
+      };
+      final missing = [
+        for (var k = 0; k < _kindCount; k++)
+          if (!others.contains(k)) k,
+      ];
+      kind = pick(rnd, missing);
+    }
+    _items[_cursor] = kind;
+    _cursor = (_cursor + 1) % 6;
+    target = _items.where((k) => k >= 0).toSet().length >= 5;
+    timer(_delay, progress: true);
+  }
+
+  @override
+  void tick(double dt, Random rnd) {
+    _quiet = target ? 0 : _quiet + dt;
+  }
+
+  @override
+  void render(Canvas canvas, Size size) {
+    final s = size.height / 320;
+    final (slots, side) = _slotLayout(size);
+    for (var i = 0; i < 6; i++) {
+      _drawSlot(canvas, slots[i], side, s);
+      final k = _items[i];
+      if (k < 0) continue;
+      final (type, color) = _icons[k];
+      drawShape(canvas, type, slots[i] + Offset(side / 2, side / 2),
+          side * 0.34, color);
+    }
+  }
 }
 
-// ───────────────────────── + vs − ─────────────────────────
+// ───────────────────────── + vs − (Positive) ─────────────────────────
 
+/// 원본 Positive: 가운데에 +와 −가 격자로 깔려 있고(쉬움 5×7 ~ 매우 어려움 33×49),
+/// 아주 짧은 간격으로 칸들이 대각선으로 흐르는 물결과 점점 커지는 편향에 따라 +/−로 바뀐다.
+/// 한 칸은 바뀐 뒤 한동안(changeFrequency 틱 이상) 다시 바뀌지 않는다. +가 절반보다 많으면 정답.
 class PlusMinusGame extends MiniGame {
+  int _cols = 5, _rows = 7;
+  int _tickMs = 76; // 원본 timer(70)·timer(5~10)이 실제로 돌던 간격
+  int _changeFrequency = 90;
+  List<bool> _plus = [];
+  List<int> _delay = [];
+  double _bias = 0;
+  double _clockMs = 0;
+  double _acc = 0;
   bool _target = false;
-  List<(Offset, bool)> _signs = [];
 
   @override
   String get title => '+ vs −';
@@ -118,298 +409,802 @@ class PlusMinusGame extends MiniGame {
   bool get isTarget => _target;
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    final total = 9 + rnd.nextInt(4) * 2; // 홀수 → 동점 없음
-    final diff = 1 + rnd.nextInt(2) * 2; // 1 또는 3 차이
-    final more = (total + diff) ~/ 2;
-    final plus = wantTarget ? more : total - more;
-    final cells = randomCells(rnd, 6, 3, total);
-    _signs = [for (var i = 0; i < total; i++) (cells[i], i < plus)];
-    _target = wantTarget;
+  void init(Random rnd) {
+    final d = difficulty.clamp(0, 3);
+    _tickMs = const [76, 10, 10, 10][d];
+    _changeFrequency = const [90, 70, 20, 10][d];
+    _cols = const [5, 9, 17, 33][d];
+    _rows = const [7, 13, 25, 49][d];
+    final n = _cols * _rows;
+    _plus = List.filled(n, false);
+    _delay = List.generate(n, (_) => rnd.nextInt(_changeFrequency));
+    _clockMs = rnd.nextDouble() * 100000;
+  }
+
+  @override
+  void startRound(Random rnd) {
+    for (var i = 0; i < _plus.length; i++) {
+      _plus[i] = rnd.nextInt(10) < 3;
+    }
+    _bias = -200;
+    _acc = 0;
+    _target = false;
+  }
+
+  void _step(Random rnd) {
+    _bias += 0.3;
+    if (_bias > 100) _bias = 50;
+    final phase = (_clockMs % 100000) / 500;
+    var count = 0;
+    var i = 0;
+    for (var x = 0; x < _cols; x++) {
+      for (var y = 0; y < _rows; y++) {
+        final wave =
+            min(2 + sin(4 * pi * (x + y) / (_cols + _rows) + phase), 2.55);
+        var want = 100 * wave > rnd.nextInt(300) - _bias;
+        if (_plus[i] != want) {
+          if (_delay[i] <= 0) {
+            _delay[i] = rnd.nextInt(50) + _changeFrequency;
+          } else {
+            want = !want; // 아직 잠겨 있다
+          }
+        }
+        _plus[i] = want;
+        if (want) count++;
+        _delay[i]--;
+        i++;
+      }
+    }
+    _target = count * 2 > _plus.length;
+  }
+
+  @override
+  void update(double dt, Random rnd) {
+    _acc += dt * 1000;
+    var steps = 0;
+    while (_acc >= _tickMs && steps < 20) {
+      _acc -= _tickMs;
+      _clockMs += _tickMs;
+      _step(rnd);
+      steps++;
+    }
+    if (steps == 20) _acc = 0;
   }
 
   @override
   void render(Canvas canvas, Size size) {
-    final fs = min(size.width / 6, size.height / 3) * 0.7;
-    for (final (pos, isPlus) in _signs) {
-      drawText(canvas, isPlus ? '+' : '−',
-          Offset(pos.dx * size.width, pos.dy * size.height),
-          size: fs,
-          color: isPlus ? const Color(0xFF8CFF7A) : const Color(0xFFFF5C8A),
-          weight: FontWeight.w900);
+    final s = size.height / 320;
+    final cell = min(size.width / _cols, (size.height - 80 * s) / _rows);
+    final x0 = (size.width - _cols * cell) / 2;
+    final y0 = 40 * s;
+    final long = cell * 0.8, thick = max(cell * 0.24, 1.0);
+    final plus = Path(), minus = Path();
+    var i = 0;
+    for (var x = 0; x < _cols; x++) {
+      for (var y = 0; y < _rows; y++) {
+        final c = Offset(x0 + (x + 0.5) * cell, y0 + (y + 0.5) * cell);
+        // 원본처럼 −는 논리 y 방향 막대 → 플레이어가 보기엔 가로 막대
+        final bar = Rect.fromCenter(center: c, width: thick, height: long);
+        if (_plus[i]) {
+          plus
+            ..addRect(bar)
+            ..addRect(Rect.fromCenter(center: c, width: long, height: thick));
+        } else {
+          minus.addRect(bar);
+        }
+        i++;
+      }
     }
+    canvas.drawPath(plus, Paint()..color = shapeColors[2]);
+    canvas.drawPath(minus, Paint()..color = shapeColors[1]);
   }
 }
 
-// ───────────────────────── 원 찾기 ─────────────────────────
+// ───────────────────────── 원 찾기 (FindCircle) ─────────────────────────
 
-class FindCircleGame extends MiniGame {
-  bool _target = false;
-  List<(Offset, ShapeType, int)> _shapes = [];
+class _Mover {
+  _Mover(this.x, this.y, this.tx, this.ty, this.size, this.color);
+  double x, y, tx, ty;
+  double ax = 0, ay = 0;
+  final double size;
+  final Color color;
+}
+
+/// 원본 FindCircle: 200×300 영역 안에서 사각형 30~60개가 제각각 목표점을 향해 계속 떠다닌다.
+/// 0.9초마다 1/6 확률로 빨간 작은 원이 어느 사각형 자리 "밑에" 생긴다(사각형이 비켜나야 보인다).
+/// 원이 생기면 그 판이 끝날 때까지 정답이다.
+class FindCircleGame extends TimedMiniGame {
+  static const _areaW = 200.0, _areaH = 300.0, _delayMs = 900;
+  static const _colors = [
+    Color(0xFF5CC8FF), // 파랑 (쉬움은 이 색만)
+    Color(0xFF8CFF7A), // 초록
+    Color(0xFFFFD25C), // 노랑 (보통은 여기까지)
+    Color(0xFFFF5C8A), // 빨강 — 어려움부터 원과 같은 색 사각형도 나온다
+    _white,
+    _purple,
+  ];
+  static const _circleColor = Color(0xFFFF5C8A);
+
+  final _boxes = <_Mover>[];
+  Offset? _circle;
+  int _iteration = 0;
+  double _quiet = 0;
 
   @override
   String get title => '원 찾기';
   @override
   String get hint => '동그라미가 보이면!';
-  @override
-  bool get isTarget => _target;
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    final n = 6 + rnd.nextInt(4);
-    final cells = randomCells(rnd, 5, 3, n);
-    final others =
-        ShapeType.values.where((t) => t != ShapeType.circle).toList();
-    _shapes = [
-      for (var i = 0; i < n; i++)
-        (
-          cells[i],
-          (wantTarget && i == 0) ? ShapeType.circle : pick(rnd, others),
-          rnd.nextInt(shapeColors.length),
-        ),
-    ];
-    _target = wantTarget;
+  void init(Random rnd) {
+    final d = difficulty.clamp(0, 3);
+    final count = const [30, 40, 50, 60][d];
+    final colors = const [1, 3, 6, 6][d];
+    _boxes
+      ..clear()
+      ..addAll([
+        for (var i = 0; i < count; i++)
+          _Mover(
+            rnd.nextInt(_areaW.toInt()).toDouble(),
+            rnd.nextInt(_areaH.toInt()).toDouble(),
+            rnd.nextInt(_areaW.toInt()).toDouble(),
+            rnd.nextInt(_areaH.toInt()).toDouble(),
+            (20 + rnd.nextInt(40)).toDouble(),
+            _colors[rnd.nextInt(colors)],
+          ),
+      ]);
+  }
+
+  @override
+  void startRound(Random rnd) {
+    _circle = null;
+    target = false;
+    _quiet = 0;
+    timer(_delayMs, progress: true);
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    if (!target) {
+      _iteration++;
+      if ((_iteration > 2 && rnd.nextInt(6) == 1) || _quiet >= _forceAfter) {
+        target = true;
+        // 영역 안쪽에 있는 첫 사각형 자리에 원을 둔다 (그 사각형에 가려진 채 시작)
+        final under = _boxes.where((b) =>
+            b.x > 10 && b.x < _areaW - 10 && b.y > 10 && b.y < _areaH);
+        _circle = under.isNotEmpty
+            ? Offset(under.first.x, under.first.y)
+            : Offset(randRange(rnd, 20, _areaW - 20),
+                randRange(rnd, 20, _areaH - 20));
+      }
+    }
+    timer(_delayMs, progress: true);
+  }
+
+  @override
+  void tick(double dt, Random rnd) {
+    _quiet = target ? 0 : _quiet + dt;
+    final f = min(dt * 30, 3.0);
+    for (final b in _boxes) {
+      if ((b.x - b.tx).abs() < 5 && (b.y - b.ty).abs() < 5) {
+        b.tx = (rnd.nextInt(_areaW.toInt() + 40) - 20).toDouble();
+        b.ty = (rnd.nextInt(_areaH.toInt() + 40) - 20).toDouble();
+      }
+      // 원본: a = 0.9a + 0.1·sign(목표−위치), 위치 += a (프레임마다)
+      b.ax += (0.1 * (b.tx - b.x).sign - 0.1 * b.ax) * f;
+      b.ay += (0.1 * (b.ty - b.y).sign - 0.1 * b.ay) * f;
+      b.x += b.ax * f;
+      b.y += b.ay * f;
+    }
   }
 
   @override
   void render(Canvas canvas, Size size) {
-    final r = min(size.width / 5, size.height / 3) * 0.3;
-    for (final (pos, type, color) in _shapes) {
-      drawShape(canvas, type, Offset(pos.dx * size.width, pos.dy * size.height),
-          r, shapeColors[color]);
+    final s = size.height / 320;
+    final area = Rect.fromCenter(
+        center: size.center(Offset.zero),
+        width: _areaW * s,
+        height: _areaH * s);
+    canvas.save();
+    canvas.clipRect(area);
+    canvas.drawRect(area, Paint()..color = _wellColor);
+    final black = Paint()..color = _black;
+    final circle = _circle;
+    if (circle != null) {
+      final c = area.topLeft + circle * s;
+      canvas.drawCircle(c, 11 * s, black);
+      canvas.drawCircle(c, 10 * s, Paint()..color = _circleColor);
     }
+    for (final b in _boxes) {
+      final r = Rect.fromCenter(
+          center: area.topLeft + Offset(b.x, b.y) * s,
+          width: b.size * s,
+          height: b.size * s);
+      canvas.drawRect(r.inflate(s), black);
+      canvas.drawRect(r, Paint()..color = b.color);
+    }
+    canvas.restore();
   }
 }
 
-// ───────────────────────── 개수 세기 ─────────────────────────
+// ───────────────────────── 개수 비교 (CountShapes) ─────────────────────────
 
-class CountShapesGame extends MiniGame {
-  bool _target = false;
-  ShapeType _type = ShapeType.triangle;
-  int _claim = 0;
-  List<(Offset, ShapeType, int)> _shapes = [];
+class _Thing extends _Mover {
+  _Thing(super.x, super.y, super.tx, super.ty, super.size, super.color,
+      this.type);
+  final int type; // 0 세모, 1 네모, 2 동그라미
+}
+
+/// 원본 CountShapes: 180×180 영역에서 세모(빨강 계열)·네모(초록 계열)·동그라미(파랑 계열)가
+/// 서로 밀어내며 떠다닌다. 판의 양쪽 끝에 각 플레이어를 향한 식("세모 > 5", "네모 = 동그라미" 등)이
+/// 있고 roundDelay마다 새 식으로 바뀐다(1/3 확률로 참). 식이 맞으면 정답.
+class CountShapesGame extends TimedMiniGame {
+  static const _area = 180.0;
+  static const _eq = 0, _gt = 1, _lt = 2;
+  static const _typeColors = [
+    Color(0xFFFF5C8A), // 세모
+    Color(0xFF8CFF7A), // 네모
+    Color(0xFF5CC8FF), // 동그라미
+  ];
+
+  int _maxPerType = 10, _delay = 3000, _minBright = 100;
+  final _counts = [0, 0, 0];
+  List<_Thing> _things = [];
+  int _left = 0, _right = 0, _op = _eq;
+  bool _rightIsNumber = true;
+  double _quiet = 0;
 
   @override
   String get title => '개수 세기';
   @override
-  String get hint => '도형 개수가 맞을 때!';
-  @override
-  bool get isTarget => _target;
+  String get hint => '개수 비교식이 맞을 때!';
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    _type = pick(rnd, ShapeType.values);
-    final n = 3 + rnd.nextInt(6);
-    final distractors = 1 + rnd.nextInt(3);
-    final others = ShapeType.values.where((t) => t != _type).toList();
-    final cells = randomCells(rnd, 6, 3, n + distractors);
-    _shapes = [
-      for (var i = 0; i < n + distractors; i++)
-        (cells[i], i < n ? _type : pick(rnd, others), rnd.nextInt(4)),
-    ];
-    _claim = wantTarget ? n : (rnd.nextBool() || n <= 3 ? n + 1 : n - 1);
-    _target = wantTarget;
+  void init(Random rnd) {
+    final d = difficulty.clamp(0, 3);
+    _maxPerType = const [5, 7, 10, 15][d];
+    _delay = const [5000, 3000, 3000, 3000][d];
+    _minBright = const [254, 200, 150, 100][d];
+  }
+
+  @override
+  void startRound(Random rnd) {
+    final half = _maxPerType ~/ 2;
+    for (var t = 0; t < 3; t++) {
+      _counts[t] = rnd.nextInt(half) + half;
+    }
+    _things = [
+      for (var t = 0; t < 3; t++)
+        for (var i = 0; i < _counts[t]; i++)
+          _Thing(
+            rnd.nextInt(_area.toInt()).toDouble(),
+            rnd.nextInt(_area.toInt()).toDouble(),
+            rnd.nextInt(_area.toInt()).toDouble(),
+            rnd.nextInt(_area.toInt()).toDouble(),
+            (20 + rnd.nextInt(10)).toDouble(),
+            Color.lerp(
+                _black,
+                _typeColors[t],
+                (rnd.nextInt(255 - _minBright) + _minBright) / 255)!,
+            t,
+          ),
+    ]..shuffle(rnd); // 원본 objOrder: 겹치는 순서를 섞는다
+    _quiet = 0;
+    _makeEquation(rnd, false);
+    target = false;
+    timer(_delay, progress: true);
+  }
+
+  void _makeEquation(Random rnd, bool truth) {
+    _left = rnd.nextInt(3);
+    final v0 = _counts[_left];
+    _rightIsNumber = true;
+    _right = rnd.nextInt(_maxPerType - 3) + 3;
+    var v1 = _right;
+    if (rnd.nextInt(5) < 2) {
+      _rightIsNumber = false;
+      do {
+        _right = rnd.nextInt(3);
+      } while (_right == _left);
+      v1 = _counts[_right];
+    }
+    if (truth) {
+      if (_rightIsNumber && rnd.nextInt(3) == 1) {
+        _right = v0;
+        _op = _eq;
+      } else {
+        _op = v0 == v1 ? _eq : (v0 < v1 ? _lt : _gt);
+      }
+    } else {
+      if (_rightIsNumber && rnd.nextInt(4) == 1) {
+        _right = v0 + rnd.nextInt(2) * 2 - 1;
+        _op = _eq;
+      } else if (v0 == v1) {
+        _op = rnd.nextBool() ? _lt : _gt;
+      } else if (v0 < v1) {
+        _op = rnd.nextBool() ? _eq : _gt;
+      } else {
+        _op = rnd.nextBool() ? _lt : _eq;
+      }
+    }
+  }
+
+  bool _equationHolds() {
+    final a = _counts[_left];
+    final b = _rightIsNumber ? _right : _counts[_right];
+    return switch (_op) { _eq => a == b, _gt => a > b, _ => a < b };
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    _makeEquation(rnd, rnd.nextInt(3) == 1 || _quiet >= _forceAfter);
+    target = _equationHolds();
+    timer(_delay, progress: true);
+  }
+
+  @override
+  void tick(double dt, Random rnd) {
+    _quiet = target ? 0 : _quiet + dt;
+    final f = min(dt * 30, 2.0);
+    for (final a in _things) {
+      if ((a.x - a.tx).abs() < 10 && (a.y - a.ty).abs() < 10) {
+        a.tx = (rnd.nextInt(_area.toInt() - 20) + 10).toDouble();
+        a.ty = (rnd.nextInt(_area.toInt() - 20) + 10).toDouble();
+      }
+      // 원본: a = 0.9a + 0.3·sign(목표−위치)
+      a.ax += (0.3 * (a.tx - a.x).sign - 0.1 * a.ax) * f;
+      a.ay += (0.3 * (a.ty - a.y).sign - 0.1 * a.ay) * f;
+      for (final b in _things) {
+        final dx = a.x - b.x, dy = a.y - b.y;
+        if (identical(a, b) || dx.abs() >= 25 || dy.abs() >= 25) continue;
+        a.ax -= 0.03 * (-dx.sign * 25 - dx) * f;
+        a.ay -= 0.03 * (-dy.sign * 25 - dy) * f;
+      }
+      if (a.x < 10) a.ax = a.ax.abs();
+      if (a.x > _area - 10) a.ax = -a.ax.abs();
+      if (a.y < 10) a.ay = a.ay.abs();
+      if (a.y > _area - 10) a.ay = -a.ay.abs();
+      a.x += a.ax * 0.2 * f;
+      a.y += a.ay * 0.2 * f;
+    }
+  }
+
+  static void _drawThing(
+      Canvas canvas, int type, Offset c, double size, Color color, double s) {
+    void one(double sz, Paint p) {
+      switch (type) {
+        case 0:
+          canvas.drawPath(
+              Path()
+                ..moveTo(c.dx - sz / 2, c.dy + sz / 2)
+                ..lineTo(c.dx, c.dy - sz / 2)
+                ..lineTo(c.dx + sz / 2, c.dy + sz / 2)
+                ..close(),
+              p);
+        case 1:
+          canvas.drawRect(Rect.fromCenter(center: c, width: sz, height: sz), p);
+        default:
+          canvas.drawCircle(c, sz / 2, p);
+      }
+    }
+
+    one(size + 2 * s, Paint()..color = _black);
+    one(size, Paint()..color = color);
+  }
+
+  /// 한 플레이어 쪽 식 (100×45 단위). [angle]로 그 플레이어를 향하게 돌린다.
+  void _drawEquation(Canvas canvas, Offset center, double angle, double s) {
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(angle);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset.zero, width: 100 * s, height: 45 * s),
+          Radius.circular(6 * s)),
+      Paint()..color = _wellColor,
+    );
+    _drawThing(canvas, _left, Offset(-30 * s, 0), 30 * s, _typeColors[_left], s);
+    drawText(canvas, const ['=', '>', '<'][_op], Offset.zero, size: 30 * s);
+    if (_rightIsNumber) {
+      drawText(canvas, '$_right', Offset(25 * s, 0), size: 30 * s);
+    } else {
+      _drawThing(
+          canvas, _right, Offset(30 * s, 0), 30 * s, _typeColors[_right], s);
+    }
+    canvas.restore();
   }
 
   @override
   void render(Canvas canvas, Size size) {
-    const top = 0.22;
-    final labelY = size.height * top / 2;
-    final lr = size.height * 0.07;
-    drawShape(canvas, _type, Offset(size.width / 2 - lr * 1.6, labelY), lr,
-        Colors.white);
-    drawText(canvas, '× $_claim', Offset(size.width / 2 + lr * 1.2, labelY),
-        size: lr * 2);
-    final area = Size(size.width, size.height * (1 - top));
-    final r = min(area.width / 6, area.height / 3) * 0.3;
-    for (final (pos, type, color) in _shapes) {
-      drawShape(
-          canvas,
-          type,
-          Offset(pos.dx * area.width, size.height * top + pos.dy * area.height),
-          r,
-          shapeColors[color]);
+    final s = size.height / 320;
+    final origin =
+        Offset(size.width / 2 - _area / 2 * s, size.height - (20 + _area) * s);
+    final rect = origin & Size(_area * s, _area * s);
+    canvas.save();
+    canvas.clipRect(rect);
+    canvas.drawRect(rect, Paint()..color = _slotColor);
+    for (final t in _things) {
+      _drawThing(canvas, t.type, origin + Offset(t.x, t.y) * s, t.size * s,
+          t.color, s);
     }
+    canvas.restore();
+    // 원본처럼 영역 위쪽 띠의 양 끝에, 각 플레이어를 향해 하나씩
+    _drawEquation(
+        canvas, Offset(size.width - 62.5 * s, 60 * s), -pi / 2, s);
+    _drawEquation(canvas, Offset(62.5 * s, 60 * s), pi / 2, s);
   }
 }
 
-// ───────────────────────── 주사위 ─────────────────────────
+// ───────────────────────── 주사위 (Dice) ─────────────────────────
 
-class DiceGame extends MiniGame {
-  bool _target = false;
-  List<int> _red = [1, 1], _blue = [1, 1];
+/// 원본 Dice: 2열 × 3칸에 두 색 주사위. 시작은 한 색 주사위 2개.
+/// roundDelay마다 가장 오래된 칸에 새 주사위를 던지는데, 합이 맞지 않으면 모자란 쪽 색으로 다시 던진다.
+/// 4번째 던지기부터는 절반 확률로 합을 맞추려 한다. 두 색의 눈 합이 같으면 정답.
+class DiceGame extends TimedMiniGame {
+  static const _red = Color(0xFFFF5C8A), _blue = Color(0xFF3A7BEB);
+  /// -1 빈칸, 0~5 빨강 1~6, 6~11 파랑 1~6
+  final _items = List.filled(6, -1);
+  int _cursor = 0, _counter = 0, _delay = 1000;
+  double _quiet = 0;
 
   @override
   String get title => '주사위';
   @override
   String get hint => '빨강 합 = 파랑 합일 때!';
-  @override
-  bool get isTarget => _target;
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    _red = [1 + rnd.nextInt(6), 1 + rnd.nextInt(6)];
-    final sum = _red[0] + _red[1];
-    while (true) {
-      _blue = [1 + rnd.nextInt(6), 1 + rnd.nextInt(6)];
-      if ((_blue[0] + _blue[1] == sum) == wantTarget) break;
-    }
-    _target = wantTarget;
+  void init(Random rnd) {
+    _delay = const [4000, 2500, 1700, 1000][difficulty.clamp(0, 3)];
   }
 
-  void _die(Canvas canvas, Offset c, double s, int v, Color color) {
-    canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            Rect.fromCenter(center: c, width: s, height: s),
-            Radius.circular(s * 0.18)),
-        Paint()..color = color);
-    const pos = {
-      1: [(0, 0)],
-      2: [(-1, -1), (1, 1)],
-      3: [(-1, -1), (0, 0), (1, 1)],
-      4: [(-1, -1), (1, -1), (-1, 1), (1, 1)],
-      5: [(-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)],
-      6: [(-1, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (1, 1)],
-    };
-    for (final (x, y) in pos[v]!) {
-      canvas.drawCircle(c + Offset(x * s * 0.26, y * s * 0.26), s * 0.09,
-          Paint()..color = Colors.white);
+  /// 빨강 합 − 파랑 합
+  int _sum() {
+    var sum = 0;
+    for (final it in _items) {
+      if (it < 0) continue;
+      sum += it < 6 ? it + 1 : -(it - 5);
     }
+    return sum;
   }
+
+  int _throw(Random rnd) {
+    final d = difficulty.clamp(0, 3);
+    var v = rnd.nextInt(12);
+    // 쉬움·보통은 5·6이 덜 나온다 (쉬움은 한 번 더)
+    if (d <= 1 && v % 6 + 1 > 4) v = rnd.nextInt(12);
+    if (d == 0 && v % 6 + 1 > 4) v = rnd.nextInt(12);
+    return v;
+  }
+
+  @override
+  void startRound(Random rnd) {
+    _counter = 0;
+    _items.fillRange(0, 6, -1);
+    _items[0] = rnd.nextInt(6);
+    _items[1] = rnd.nextInt(6);
+    _cursor = 2;
+    target = false;
+    _quiet = 0;
+    timer(_delay, progress: true);
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    _counter++;
+    final tryZero = _counter > 3 && rnd.nextBool();
+    _items[_cursor] = _throw(rnd);
+    if (tryZero) {
+      for (var tries = 20; _sum() != 0 && tries > 0; tries--) {
+        _items[_cursor] = rnd.nextInt(12);
+      }
+    }
+    if (_quiet >= _forceAfter && _sum() != 0) {
+      // 보장: 나머지 칸 합을 정확히 메우는 주사위가 있으면 그것을 놓는다
+      _items[_cursor] = -1;
+      final rest = _sum();
+      if (rest >= 1 && rest <= 6) {
+        _items[_cursor] = 5 + rest; // 파랑 rest
+      } else if (rest <= -1 && rest >= -6) {
+        _items[_cursor] = -rest - 1; // 빨강 −rest
+      } else {
+        _items[_cursor] = _throw(rnd);
+      }
+    }
+    final sum = _sum();
+    if (sum != 0) {
+      // 모자란 쪽 색으로 다시 던진다
+      var v = rnd.nextInt(6);
+      if (v > 4 && difficulty <= 1) v = rnd.nextInt(6);
+      _items[_cursor] = sum > 0 ? v + 6 : v;
+    }
+    _cursor = (_cursor + 1) % 6;
+    target = _sum() == 0;
+    timer(_delay, progress: true);
+  }
+
+  @override
+  void tick(double dt, Random rnd) {
+    _quiet = target ? 0 : _quiet + dt;
+  }
+
+  static const _pips = {
+    1: [(0, 0)],
+    2: [(-1, -1), (1, 1)],
+    3: [(-1, -1), (0, 0), (1, 1)],
+    4: [(-1, -1), (1, -1), (-1, 1), (1, 1)],
+    5: [(-1, -1), (1, -1), (0, 0), (-1, 1), (1, 1)],
+    6: [(-1, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (1, 1)],
+  };
 
   @override
   void render(Canvas canvas, Size size) {
-    final s = min(size.width / 5.5, size.height * 0.5);
-    final cy = size.height / 2;
-    const red = Color(0xFFE5384F), blue = Color(0xFF3A7BEB);
-    final xs = [0.14, 0.34, 0.66, 0.86].map((f) => f * size.width).toList();
-    _die(canvas, Offset(xs[0], cy), s, _red[0], red);
-    _die(canvas, Offset(xs[1], cy), s, _red[1], red);
-    _die(canvas, Offset(xs[2], cy), s, _blue[0], blue);
-    _die(canvas, Offset(xs[3], cy), s, _blue[1], blue);
+    final s = size.height / 320;
+    final (slots, side) = _slotLayout(size);
+    final die = min(64 * s, side * 0.9);
+    final white = Paint()..color = _white;
+    for (var i = 0; i < 6; i++) {
+      _drawSlot(canvas, slots[i], side, s);
+      final it = _items[i];
+      if (it < 0) continue;
+      final c = slots[i] + Offset(side / 2, side / 2);
+      canvas.drawRRect(
+          RRect.fromRectAndRadius(
+              Rect.fromCenter(center: c, width: die, height: die),
+              Radius.circular(die * 0.18)),
+          Paint()..color = it < 6 ? _red : _blue);
+      for (final (x, y) in _pips[it % 6 + 1]!) {
+        canvas.drawCircle(
+            c + Offset(x * die * 0.26, y * die * 0.26), die * 0.09, white);
+      }
+    }
   }
 }
 
-// ───────────────────────── 슬픈 얼굴 ─────────────────────────
+// ───────────────────────── 슬픈 얼굴 (FrownySmiley) ─────────────────────────
 
-class SadFaceGame extends MiniGame {
-  bool _target = false;
-  List<(Offset, bool)> _faces = []; // (위치, 슬픈가)
+/// 원본 FrownySmiley: 4×6 = 24개의 웃는 얼굴(색·방향 제각각). 판 시작 후 약 4초가 지나면
+/// 0.2초마다 1/6 확률로 하나가 찡그린 얼굴로 바뀌어 10틱(약 2초) 동안 있다가 돌아오고,
+/// 다시 10틱 쉰다. 얼굴들은 난이도에 따라 가끔(매우 어려움은 자주) 90° 단위로 돌아간다.
+class SadFaceGame extends TimedMiniGame {
+  static const _cols = 4, _rows = 6, _n = _cols * _rows;
+  static const _tickMs = 200, _maxFrownTicks = 10;
+
+  final _smiling = List.filled(_n, true);
+  final _turn = List.filled(_n, 0);
+  final _colors = List<Color>.filled(_n, _white);
+  int _changeFrequency = 150;
+  int _frownTicks = 0;
 
   @override
   String get title => '슬픈 얼굴';
   @override
   String get hint => '슬픈 얼굴이 있을 때!';
-  @override
-  bool get isTarget => _target;
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    final n = 6 + rnd.nextInt(5);
-    final cells = randomCells(rnd, 6, 3, n);
-    _faces = [for (var i = 0; i < n; i++) (cells[i], wantTarget && i == 0)];
-    _target = wantTarget;
+  void init(Random rnd) {
+    _changeFrequency = const [150, 50, 30, 5][difficulty.clamp(0, 3)];
+  }
+
+  @override
+  void startRound(Random rnd) {
+    for (var i = 0; i < _n; i++) {
+      _smiling[i] = true;
+      _turn[i] = rnd.nextInt(4);
+      _colors[i] = HSVColor.fromAHSV(1, rnd.nextDouble() * 360,
+              randRange(rnd, 0.45, 0.85), randRange(rnd, 0.8, 1))
+          .toColor();
+    }
+    _frownTicks = -20;
+    target = false;
+    timer(_tickMs);
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    for (var i = 0; i < _n; i++) {
+      if (!_smiling[i] && _frownTicks >= _maxFrownTicks) {
+        _smiling[i] = true;
+        _frownTicks = -10;
+      }
+      if (rnd.nextInt(_changeFrequency) == 1) _turn[i] = rnd.nextInt(4);
+    }
+    if (_frownTicks == 0 && rnd.nextInt(6) == 0) {
+      _smiling[rnd.nextInt(_n)] = false;
+      _frownTicks = 1;
+      target = true;
+    } else if (_frownTicks > 0) {
+      _frownTicks++;
+      target = true;
+    } else {
+      if (_frownTicks < 0) _frownTicks++;
+      target = false;
+    }
+    timer(_tickMs);
   }
 
   @override
   void render(Canvas canvas, Size size) {
-    final r = min(size.width / 6, size.height / 3) * 0.36;
-    final stroke = Paint()
-      ..color = const Color(0xFF3B2A00)
+    final s = size.height / 320;
+    final cell = 48 * s;
+    final x0 = size.width / 2 - _cols * cell / 2;
+    final y0 = size.height / 2 - _rows * cell / 2;
+    final r = cell * 0.44;
+    final dark = Paint()..color = AppColors.board;
+    final mouth = Paint()
+      ..color = AppColors.board
       ..style = PaintingStyle.stroke
-      ..strokeWidth = r * 0.12
+      ..strokeWidth = r * 0.14
       ..strokeCap = StrokeCap.round;
-    for (final (pos, sad) in _faces) {
-      final c = Offset(pos.dx * size.width, pos.dy * size.height);
-      canvas.drawCircle(c, r, Paint()..color = const Color(0xFFFFD84D));
-      final eye = Paint()..color = const Color(0xFF3B2A00);
-      canvas.drawCircle(c + Offset(-r * 0.35, -r * 0.25), r * 0.11, eye);
-      canvas.drawCircle(c + Offset(r * 0.35, -r * 0.25), r * 0.11, eye);
-      final mouth = Rect.fromCenter(
-          center: c + Offset(0, sad ? r * 0.55 : r * 0.05),
-          width: r * 1.0,
-          height: r * 0.7);
-      canvas.drawArc(mouth, sad ? pi * 1.15 : pi * 0.15, pi * 0.7, false, stroke);
+    var i = 0;
+    for (var x = 0; x < _cols; x++) {
+      for (var y = 0; y < _rows; y++) {
+        final c = Offset(x0 + (x + 0.5) * cell, y0 + (y + 0.5) * cell);
+        canvas.save();
+        canvas.translate(c.dx, c.dy);
+        canvas.rotate(_turn[i] * pi / 2);
+        canvas.drawCircle(Offset.zero, r, Paint()..color = _colors[i]);
+        canvas.drawCircle(Offset(-r * 0.36, -r * 0.28), r * 0.13, dark);
+        canvas.drawCircle(Offset(r * 0.36, -r * 0.28), r * 0.13, dark);
+        if (_smiling[i]) {
+          canvas.drawArc(
+              Rect.fromCenter(
+                  center: Offset(0, r * 0.05), width: r * 1.1, height: r * 0.8),
+              pi * 0.15,
+              pi * 0.7,
+              false,
+              mouth);
+        } else {
+          canvas.drawArc(
+              Rect.fromCenter(
+                  center: Offset(0, r * 0.62), width: r * 1.1, height: r * 0.8),
+              pi * 1.15,
+              pi * 0.7,
+              false,
+              mouth);
+        }
+        canvas.restore();
+        i++;
+      }
     }
   }
 }
 
-// ───────────────────────── 흰색 ─────────────────────────
+// ───────────────────────── 흰색 (White) ─────────────────────────
 
-class WhiteGame extends MiniGame {
-  static const _nearWhite = [
-    Color(0xFFFFF4D6),
-    Color(0xFFE8F1FF),
-    Color(0xFFFFE6EE),
-    Color(0xFFE9FFE6),
-    Color(0xFFDDDDDD),
-    Color(0xFFF3E8FF),
-  ];
-
-  bool _target = false;
-  Color _color = Colors.white;
+/// 원본 White: 가운데 판이 어둡게 있다가 2~5초(그 뒤로는 0.5~5.5초) 뒤 판 전체가 하얗게 바뀐다.
+/// 하얀 시간은 쉬움 2초 · 보통 0.7초 · 어려움 0.35초 · 매우 어려움 0.25초.
+class WhiteGame extends TimedMiniGame {
+  int _delay = 1000;
 
   @override
   String get title => '흰색';
   @override
-  String get hint => '완전히 하얀색일 때!';
-  @override
-  bool get isTarget => _target;
+  String get hint => '판이 하얗게 되면!';
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    _color = wantTarget ? Colors.white : pick(rnd, _nearWhite);
-    _target = wantTarget;
+  void init(Random rnd) {
+    _delay = const [2000, 700, 350, 250][difficulty.clamp(0, 3)];
+  }
+
+  @override
+  void startRound(Random rnd) {
+    target = false;
+    timer(rnd.nextInt(3000) + 2000);
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    if (!target) {
+      target = true;
+      timer(_delay + rnd.nextInt(50), progress: true);
+    } else {
+      target = false;
+      timer(rnd.nextInt(5000) + 500);
+    }
   }
 
   @override
   void render(Canvas canvas, Size size) {
-    final rect = Rect.fromLTWH(
-        size.width * 0.15, size.height * 0.1, size.width * 0.7, size.height * 0.8);
-    canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(20)),
-        Paint()..color = _color);
+    if (target) {
+      canvas.drawRect(Offset.zero & size, Paint()..color = _white);
+    }
   }
 }
 
-// ───────────────────────── 한 줄 만들기 (3목 / 4목) ─────────────────────────
+// ───────────────────────── 한 줄 만들기 (ThreeInALine / FourInALine) ─────────────────────────
 
-class LineUpGame extends MiniGame {
+/// 원본 ThreeInALine: 3×3 판에 O·X가 번갈아 아무 빈칸에 하나씩 놓인다(시작은 1개).
+/// 원본 FourInALine: 7열 × 5줄 판에 빨강·노랑이 번갈아 아무 열에 떨어진다(시작은 4개).
+/// 판마다 떨어지는 방향이 두 플레이어 쪽으로 번갈아 바뀐다.
+/// 판이 다 차면 새로 시작한다. 같은 것이 [need]개 한 줄(가로·세로·대각선)이면 정답.
+class LineUpGame extends TimedMiniGame {
   LineUpGame.three()
       : cols = 3,
         rows = 3,
         need = 3,
-        fill = 0.7;
+        gravity = false;
   LineUpGame.four()
       : cols = 7,
-        rows = 4,
+        rows = 5,
         need = 4,
-        fill = 0.62;
+        gravity = true;
 
   final int cols, rows, need;
-  final double fill;
+  final bool gravity;
 
-  bool _target = false;
-  List<List<int>> _board = []; // 0 빈칸, 1 빨강, 2 노랑
+  /// 원본 순서: [x * rows + y], 0 빈칸 · 1 · 2
+  late List<int> _cells = List.filled(cols * rows, 0);
+  int _next = 1;
+  int _dir = -1;
+  int _delay = 1000;
+  double _quiet = 0;
 
   @override
   String get title => need == 3 ? '3목' : '4목';
   @override
-  String get hint => '같은 색 $need개가 한 줄일 때!';
-  @override
-  bool get isTarget => _target;
+  String get hint =>
+      need == 3 ? '같은 표시 3개가 한 줄일 때!' : '같은 색 4개가 한 줄일 때!';
 
-  bool _hasLine(List<List<int>> b) {
-    const dirs = [(1, 0), (0, 1), (1, 1), (1, -1)];
-    for (var y = 0; y < rows; y++) {
-      for (var x = 0; x < cols; x++) {
-        final v = b[y][x];
+  @override
+  void init(Random rnd) {
+    final d = difficulty.clamp(0, 3);
+    _delay = need == 3
+        ? const [1100, 800, 500, 300][d]
+        : const [700, 500, 350, 250][d];
+  }
+
+  int _at(int x, int y) => _cells[x * rows + y];
+
+  /// 이번 차례에 놓을 수 있는 칸 (중력이면 각 열의 가장 아래 빈칸)
+  List<int> _options() {
+    if (!gravity) {
+      return [
+        for (var i = 0; i < _cells.length; i++)
+          if (_cells[i] == 0) i,
+      ];
+    }
+    final out = <int>[];
+    for (var x = 0; x < cols; x++) {
+      for (var y = 0; y < rows; y++) {
+        if (_at(x, y) == 0) {
+          out.add(x * rows + y);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  void _place(Random rnd) {
+    final options = _options();
+    if (options.isNotEmpty) _cells[pick(rnd, options)] = _next;
+    _next = 3 - _next;
+  }
+
+  void _reset(Random rnd) {
+    _cells = List.filled(cols * rows, 0);
+    if (gravity) {
+      for (var i = 0; i < 4; i++) {
+        _place(rnd);
+      }
+      _dir = -_dir;
+    } else {
+      _place(rnd);
+    }
+  }
+
+  bool _hasLine() {
+    const dirs = [(1, 1), (0, 1), (-1, 1), (1, 0)];
+    for (var x = 0; x < cols; x++) {
+      for (var y = 0; y < rows; y++) {
+        final v = _at(x, y);
         if (v == 0) continue;
         for (final (dx, dy) in dirs) {
           var k = 1;
           while (k < need) {
             final nx = x + dx * k, ny = y + dy * k;
             if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) break;
-            if (b[ny][nx] != v) break;
+            if (_at(nx, ny) != v) break;
             k++;
           }
           if (k == need) return true;
@@ -420,53 +1215,114 @@ class LineUpGame extends MiniGame {
   }
 
   @override
-  void nextFrame(Random rnd, bool wantTarget) {
-    for (var tries = 0; tries < 2000; tries++) {
-      final b = List.generate(
-          rows,
-          (_) => List.generate(cols,
-              (_) => rnd.nextDouble() < fill ? 1 + rnd.nextInt(2) : 0));
-      if (_hasLine(b) == wantTarget) {
-        _board = b;
-        _target = wantTarget;
-        return;
-      }
-    }
-    // 드물게 못 찾으면 직접 만든다
-    final b = List.generate(rows, (y) => List.generate(cols, (x) => 0));
-    if (wantTarget) {
-      for (var x = 0; x < need; x++) {
-        b[0][x] = 1;
-      }
+  void startRound(Random rnd) {
+    _reset(rnd);
+    target = false;
+    _quiet = 0;
+    timer(_delay);
+  }
+
+  @override
+  void onTimer(Random rnd) {
+    final options = _options();
+    if (options.isEmpty) {
+      _next = 3 - _next;
+      _reset(rnd);
     } else {
-      b[0][0] = 1;
+      var choice = pick(rnd, options);
+      if (_quiet >= _forceAfter) {
+        // 보장: 이번 차례로 줄이 완성되는 칸이 있으면 그 칸에 놓는다
+        for (final o in options) {
+          _cells[o] = _next;
+          final done = _hasLine();
+          _cells[o] = 0;
+          if (done) {
+            choice = o;
+            break;
+          }
+        }
+      }
+      _cells[choice] = _next;
+      _next = 3 - _next;
     }
-    _board = b;
-    _target = _hasLine(b);
+    target = _hasLine();
+    timer(_delay);
+  }
+
+  @override
+  void tick(double dt, Random rnd) {
+    _quiet = target ? 0 : _quiet + dt;
   }
 
   @override
   void render(Canvas canvas, Size size) {
-    final cell = min(size.width / cols, size.height / rows) * 0.92;
-    final ox = (size.width - cell * cols) / 2;
-    final oy = (size.height - cell * rows) / 2;
+    final s = size.height / 320;
+    // 원본 배치: 줄(y)은 논리 x 방향(플레이어 쪽), 열(x)은 논리 y 방향
+    final r = (need == 3 ? 25 : 18) * s;
+    Offset at(int x, int y) {
+      final yy = _dir == -1 ? rows - 1 - y : y;
+      return Offset(size.width / 2 - rows * r + r + yy * 2 * r,
+          size.height / 2 - cols * r + r + x * 2 * r);
+    }
+
+    if (need == 3) {
+      _renderThree(canvas, s, r, at);
+    } else {
+      _renderFour(canvas, size, s, r, at);
+    }
+  }
+
+  void _renderThree(
+      Canvas canvas, double s, double r, Offset Function(int, int) at) {
+    final cellPaint = Paint()..color = _slotColor;
+    final ring = Paint()
+      ..color = shapeColors[1]
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 9 * s;
+    final cross = Paint()
+      ..color = shapeColors[0]
+      ..strokeWidth = 9 * s
+      ..strokeCap = StrokeCap.round;
+    for (var x = 0; x < cols; x++) {
+      for (var y = 0; y < rows; y++) {
+        final c = at(x, y);
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(
+                Rect.fromCenter(center: c, width: 1.9 * r, height: 1.9 * r),
+                Radius.circular(6 * s)),
+            cellPaint);
+        switch (_at(x, y)) {
+          case 1:
+            canvas.drawCircle(c, r * 0.62, ring);
+          case 2:
+            final d = r * 0.6;
+            canvas.drawLine(c + Offset(-d, -d), c + Offset(d, d), cross);
+            canvas.drawLine(c + Offset(d, -d), c + Offset(-d, d), cross);
+        }
+      }
+    }
+  }
+
+  void _renderFour(Canvas canvas, Size size, double s, double r,
+      Offset Function(int, int) at) {
+    final board = Rect.fromCenter(
+        center: size.center(Offset.zero),
+        width: rows * 2 * r + 8 * s,
+        height: cols * 2 * r + 8 * s);
     canvas.drawRRect(
-        RRect.fromRectAndRadius(
-            Rect.fromLTWH(ox, oy, cell * cols, cell * rows),
-            Radius.circular(cell * 0.15)),
+        RRect.fromRectAndRadius(board, Radius.circular(8 * s)),
         Paint()..color = const Color(0xFF2C3E9E));
-    for (var y = 0; y < rows; y++) {
-      for (var x = 0; x < cols; x++) {
-        final v = _board[y][x];
-        final color = switch (v) {
-          1 => const Color(0xFFFF4D4D),
-          2 => const Color(0xFFFFD84D),
-          _ => const Color(0xFF17123A),
-        };
-        canvas.drawCircle(
-            Offset(ox + (x + 0.5) * cell, oy + (y + 0.5) * cell),
-            cell * 0.38,
-            Paint()..color = color);
+    const red = Color(0xFFFF5C8A), yellow = Color(0xFFFFD25C);
+    for (var x = 0; x < cols; x++) {
+      for (var y = 0; y < rows; y++) {
+        final c = at(x, y);
+        final v = _at(x, y);
+        final color = switch (v) { 1 => red, 2 => yellow, _ => _wellColor };
+        canvas.drawCircle(c, r * 0.86, Paint()..color = color);
+        if (v != 0) {
+          canvas.drawCircle(c, r * 0.5,
+              Paint()..color = Color.lerp(color, _black, 0.15)!);
+        }
       }
     }
   }

@@ -2,35 +2,103 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
-/// 모든 미니게임의 공통 규칙.
+/// 모든 미니게임의 공통 규칙. 원본 4 Player Reactor의 GameMode 구조를 따른다.
 ///
-/// 게임은 일정 간격으로 [nextFrame]을 호출해 문제(프레임)를 바꾼다.
-/// [isTarget]이 true인 순간에 누르면 득점, false일 때 누르면 감점.
+/// 한 판(라운드)의 흐름:
+/// 1. 모드를 만들 때 [init]을 한 번 부른다. (원본 init)
+/// 2. 판이 시작될 때마다 [startRound]를 부른다. (원본 STATE_START가 끝나는 순간)
+/// 3. 그 뒤 매 프레임 [update]를 부른다. 문제를 바꾸는 시점, 움직임, 정답이 나오는 시점은
+///    모드가 스스로 정한다. (원본 timerFinished + draw 안의 움직임)
+/// 4. [accepting]이 true일 때 누가 누르면 판이 끝난다.
+///    [isTarget]이면 +1(원본 STATE_SHARP), 아니면 −1(원본 STATE_TIMING).
 ///
-/// 움직이는 모드는 [frameSeconds]로 프레임 길이를 직접 정하고,
-/// [update]에서 시간에 따라 [isTarget]을 바꾼다.
+/// 화면 구성 (원본과 같음):
+/// - [render]: 가운데 공용 판에 한 번만 그린다. 판은 원본처럼 옆으로 눕혀서 그려지므로
+///   위·아래 플레이어 모두 옆에서 보게 된다. size는 눕힌 판의 논리 크기이고,
+///   원본 좌표와 맞추려면 `scale = size.height / 320`(원본 pixelScale)을 쓴다.
+///   원본의 화면 중심 (p17/2, p18/2)이 size의 중심이다.
+/// - [renderFacing]: 판의 위쪽 절반(180° 회전)과 아래쪽 절반에 각각 그린다.
+///   글자처럼 각 플레이어가 바로 읽어야 하는 것(원본 middleText)은 여기에 그린다.
+///   size는 판의 절반이고, 아래쪽 가장자리가 그 플레이어 쪽이다.
+/// - [hint]는 플레이어 버튼 안쪽 가장자리에 그려진다. (원본 currentTaskUpper/Lower)
 abstract class MiniGame {
   /// 모드 이름 (인트로에 크게 표시)
   String get title;
 
-  /// 언제 눌러야 하는지 (인트로·플레이 중 상단에 표시)
+  /// 언제 눌러야 하는지 (인트로와 플레이어 버튼에 표시)
   String get hint;
 
-  /// 지금 누르면 득점인지
+  /// 0 쉬움, 1 보통, 2 어려움, 3 매우 어려움. [init] 전에 엔진이 넣는다.
+  int difficulty = 1;
+
+  /// 지금 누르면 득점인지 (원본 STATE_SHARP)
   bool get isTarget;
 
-  /// 다음 프레임 생성. [wantTarget]이면 정답(이 나오는) 프레임을 만든다.
-  void nextFrame(Random rnd, bool wantTarget);
+  /// 지금 누르는 것을 판정하는지. false면 터치를 무시한다.
+  bool get accepting => true;
 
-  /// 현재 프레임을 [size] 영역 안에 그린다.
-  /// 같은 내용이 위(180° 회전)·아래에 두 번 그려진다.
+  /// 모드를 만들 때 한 번. (원본 init)
+  void init(Random rnd) {}
+
+  /// 판이 새로 시작될 때. 정답 상태가 아닌 첫 문제를 만든다.
+  void startRound(Random rnd);
+
+  /// 매 프레임. [dt]는 초. 원본은 30fps로 draw를 불렀으므로
+  /// 원본의 "프레임마다 +v" 움직임은 `v * dt * 30`으로 옮긴다.
+  void update(double dt, Random rnd);
+
+  /// 가운데 공용 판 (눕혀서 한 번 그림)
   void render(Canvas canvas, Size size);
 
-  /// 움직이는 모드의 프레임 길이(초). null이면 난이도 설정을 따른다.
-  double? get frameSeconds => null;
+  /// 플레이어 쪽을 향해 한 번씩 그리는 글자 등
+  void renderFacing(Canvas canvas, Size size) {}
 
-  /// 움직이는 모드용. 플레이 중에만 호출된다.
-  void update(double dt) {}
+  /// 다음 문제까지 남은 시간 비율(1→0). null이면 막대를 그리지 않는다.
+  /// (원본 timer(ms, true)의 진행 막대)
+  double? get progress => null;
+}
+
+/// 원본의 timer(ms) / timerFinished() 구조를 그대로 옮기기 쉽게 만든 바탕 클래스.
+///
+/// [startRound]에서 첫 문제를 만들고 [timer]를 건다. 시간이 다 되면 [onTimer]가 불린다.
+/// 원본 timerFinished의 STATE_TIMING / STATE_SHARP 분기를 [onTimer]에 옮기고,
+/// draw 안에서 프레임마다 움직이던 코드는 [tick]에 옮긴다.
+abstract class TimedMiniGame extends MiniGame {
+  bool target = false;
+  double _left = 0;
+  double _total = 0;
+  bool _showProgress = false;
+
+  @override
+  bool get isTarget => target;
+
+  /// [ms] 밀리초 뒤에 [onTimer]를 부른다. [progress]면 진행 막대를 보여 준다.
+  void timer(num ms, {bool progress = false}) {
+    _total = ms / 1000;
+    _left = _total;
+    _showProgress = progress;
+  }
+
+  /// 원본 timerFinished
+  void onTimer(Random rnd);
+
+  /// 프레임마다 움직이는 것 (원본 draw 안의 움직임)
+  void tick(double dt, Random rnd) {}
+
+  @override
+  void update(double dt, Random rnd) {
+    tick(dt, rnd);
+    if (_total <= 0) return;
+    _left -= dt;
+    if (_left <= 0) {
+      _total = 0;
+      onTimer(rnd);
+    }
+  }
+
+  @override
+  double? get progress =>
+      _showProgress && _total > 0 ? (_left / _total).clamp(0.0, 1.0) : null;
 }
 
 T pick<T>(Random rnd, List<T> list) => list[rnd.nextInt(list.length)];
