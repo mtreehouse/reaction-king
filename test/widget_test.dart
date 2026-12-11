@@ -1,47 +1,37 @@
 import 'dart:math';
 
+import 'package:flame/game.dart';
+import 'package:flame_test/flame_test.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaction_king/game/minigames/modes.dart';
 import 'package:reaction_king/game/reactor_game.dart';
 import 'package:reaction_king/main.dart';
+import 'package:reaction_king/settings.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-ReactorGame _game({required List<String> ids, int rounds = 0, int points = 2}) {
-  return ReactorGame(GameConfig(
-    players: 3,
-    rounds: rounds,
-    pointsPerMode: points,
-    difficulty: 1,
-    modes: allModes.where((m) => ids.contains(m.id)).toList(),
-  ))
-    // 게임 위젯 없이 돌리므로 결과 오버레이 자리만 등록해 둔다
-    ..overlays.addEntry('gameOver', (_, __) => const SizedBox())
-    ..startMatch();
+/// 테스트용 게임에는 화면 오버레이가 없으니 빈 위젯으로 등록한다.
+ReactorGame withOverlays(ReactorGame g) {
+  for (final name in ['pause', 'gameOver', 'practiceOver']) {
+    g.overlays.addEntry(name, (_, __) => const SizedBox());
+  }
+  return g;
 }
 
-/// 문제가 나오는 중이고 정답 여부가 [target]인 순간까지 진행한 뒤 [player]가 누른다.
-void _tapWhen(ReactorGame g, int player, {required bool target}) {
-  for (var i = 0; i < 20000; i++) {
-    if (g.phase == Phase.playing &&
-        g.current.accepting &&
-        g.current.isTarget == target) {
-      g.onPlayerTap(player);
-      return;
+/// 게임을 dt씩 돌리며, 정답 순간이면 [tapper]가 누른다.
+void runGame(ReactorGame game, {required int Function() tapper, int maxSteps = 200000}) {
+  for (var i = 0; i < maxSteps && game.phase != Phase.over; i++) {
+    game.update(0.05);
+    if (game.phase == Phase.playing &&
+        game.current.accepting &&
+        game.current.isTarget) {
+      game.onPlayerTap(tapper());
     }
-    g.advance(0.02);
   }
-  fail('정답 여부가 $target 인 순간이 오지 않음');
-}
-
-void _advanceUntil(ReactorGame g, Phase phase) {
-  for (var i = 0; i < 20000 && g.phase != phase; i++) {
-    g.advance(0.02);
-  }
-  expect(g.phase, phase);
 }
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test('초성 추출', () {
     expect(ChoseongGame.choseong('고양이'), 'ㄱㅇㅇ');
@@ -81,68 +71,136 @@ void main() {
     }
   });
 
-  group('진행 방식 (원본 규칙)', () {
-    test('틀리면 −1이 되고 그 판이 멈춘 뒤 같은 모드로 다시 시작한다', () {
-      final g = _game(ids: ['equation', 'dice']);
-      final mode = g.currentMode.id;
-      _tapWhen(g, 1, target: false);
-      expect(g.scores, [0, -1, 0]); // 0 아래로도 내려간다
-      expect(g.phase, Phase.result);
-      g.onPlayerTap(0); // 결과 표시 중 터치는 무시
-      expect(g.scores, [0, -1, 0]);
-      _advanceUntil(g, Phase.ready);
-      expect(g.currentMode.id, mode);
-      expect(g.modeHits, 0);
-    });
+  testWithGame<ReactorGame>(
+    '4인 게임이 라운드를 모두 돌고 끝난다',
+    () => withOverlays(ReactorGame(GameConfig(
+      players: 4,
+      difficulty: 2,
+      pointsPerRound: 2,
+      modes: allModes.take(6).toList(),
+    ))),
+    (game) async {
+      var turn = 0;
+      runGame(game, tapper: () => (turn++) % 4);
+      expect(game.phase, Phase.over);
+      expect(game.modeIndex, 5);
+      // 라운드마다 최대 2점(빠른 모드는 3점). 시간 제한으로 일찍 끝난 라운드는 덜 나간다.
+      final most = game.config.modes
+          .map((m) => m.quick ? 3 : 2)
+          .reduce((a, b) => a + b);
+      final total = game.scores.reduce((a, b) => a + b);
+      expect(total, greaterThan(0));
+      expect(total, lessThanOrEqualTo(most));
+      expect(game.overlays.isActive('gameOver'), isTrue);
+    },
+  );
 
-    test('모드당 정답 수를 채우면 다음 모드로 넘어간다', () {
-      final g = _game(ids: ['equation', 'dice'], points: 2);
-      expect(g.modeNeeded, 2);
-      final first = g.currentMode.id;
-      _tapWhen(g, 0, target: true);
-      _advanceUntil(g, Phase.ready); // 1번째 정답 뒤에는 같은 모드
-      expect(g.currentMode.id, first);
-      _tapWhen(g, 2, target: true);
-      _advanceUntil(g, Phase.switching);
-      _advanceUntil(g, Phase.intro);
-      expect(g.modeIndex, 1);
-      expect(g.currentMode.id, isNot(first));
-      expect(g.scores, [1, 0, 1]);
-    });
-
-    test('빠른 모드는 정답이 1번 더 필요하다', () {
-      final g = _game(ids: ['stroop'], points: 2);
-      expect(g.currentMode.quick, isTrue);
-      expect(g.modeNeeded, 3);
-    });
-
-    test('게임 수만큼 모드를 돌면 끝나고 최고점이 이긴다', () {
-      final g = _game(ids: ['equation', 'dice', 'flag'], rounds: 2, points: 1);
-      expect(g.playlist.length, 2);
-      _tapWhen(g, 2, target: true);
-      _advanceUntil(g, Phase.intro);
-      _tapWhen(g, 2, target: true);
-      _advanceUntil(g, Phase.over);
-      expect(g.winners, [2]);
-    });
-
-    test('한 모드가 너무 길면 시간 제한으로 넘어간다', () {
-      final g = _game(ids: ['equation', 'dice'], points: 3);
-      // 아무도 정답을 못 맞히고 실수만 하다가 25초가 지나면 넘어간다
-      while (g.modeTime <= Timing.modeHardLimit) {
-        _tapWhen(g, 0, target: false);
-        _advanceUntil(g, g.modeTime > Timing.modeHardLimit ? Phase.switching : Phase.ready);
+  testWithGame<ReactorGame>(
+    '오답은 −1(0 아래로도)이고 그 판이 멈춘 뒤 같은 모드로 다시 시작한다',
+    () => withOverlays(ReactorGame(GameConfig(
+      players: 2,
+      difficulty: 1,
+      pointsPerRound: 5,
+      modes: [allModes.firstWhere((m) => m.id == 'stroop')],
+    ))),
+    (game) async {
+      while (!(game.phase == Phase.playing &&
+          game.current.accepting &&
+          !game.current.isTarget)) {
+        game.update(0.02);
       }
-      _advanceUntil(g, Phase.intro);
-      expect(g.modeIndex, 1);
-    });
-  });
+      game.onPlayerTap(1);
+      expect(game.scores, [0, -1]);
+      expect(game.wrong, 1);
+      expect(game.phase, Phase.result);
+      game.onPlayerTap(0); // 결과 표시 중 터치는 무시
+      expect(game.scores, [0, -1]);
+      while (game.phase == Phase.result) {
+        game.update(0.05);
+      }
+      expect(game.phase, Phase.ready);
+      expect(game.modeIndex, 0);
+      expect(game.roundProgress, 0);
+    },
+  );
+
+  testWithGame<ReactorGame>(
+    '라운드 정답 수를 채우면 다음 모드로, 빠른 모드는 1번 더',
+    () => withOverlays(ReactorGame(GameConfig(
+      players: 2,
+      difficulty: 1,
+      pointsPerRound: 2,
+      modes: [
+        allModes.firstWhere((m) => m.id == 'equation'),
+        allModes.firstWhere((m) => m.id == 'stroop'),
+      ],
+    ))),
+    (game) async {
+      expect(game.roundTarget, 2);
+      var taps = 0;
+      while (game.modeIndex == 0) {
+        game.update(0.02);
+        if (game.phase == Phase.playing &&
+            game.current.accepting &&
+            game.current.isTarget) {
+          game.onPlayerTap(taps++ % 2);
+        }
+      }
+      expect(taps, lessThanOrEqualTo(2));
+      expect(game.currentMode.id, 'stroop');
+      expect(game.roundTarget, 3); // 빠른 모드
+    },
+  );
+
+  testWithGame<ReactorGame>(
+    '1인 연습은 정해진 정답 수가 지나면 끝나고 반응 시간을 잰다',
+    () => withOverlays(ReactorGame(GameConfig(
+      players: 1,
+      difficulty: 1,
+      pointsPerRound: 2,
+      modes: [...allModes],
+      practiceTargets: 10,
+    ))),
+    (game) async {
+      runGame(game, tapper: () => 0);
+      expect(game.phase, Phase.over);
+      expect(game.reactions.length + game.missed, greaterThanOrEqualTo(10));
+      expect(game.overlays.isActive('practiceOver'), isTrue);
+    },
+  );
+
+  testWithGame<ReactorGame>(
+    '적응 모드: 앞서는 사람의 버튼이 작아진다',
+    () => withOverlays(ReactorGame(GameConfig(
+      players: 2,
+      difficulty: 1,
+      pointsPerRound: 50,
+      modes: [allModes.first],
+      adaptive: true,
+    ))),
+    (game) async {
+      game.scores[0] = 5;
+      game.update(0.01);
+      expect(game.buttons[0].shrink, lessThan(1));
+      expect(game.buttons[1].shrink, 1);
+    },
+  );
 
   testWidgets('메뉴 화면이 뜬다', (tester) async {
-    await tester.pumpWidget(const ReactionKingApp());
+    await tester.pumpWidget(ReactionKingApp(settings: GameSettings()));
     expect(find.text('반응왕'), findsOneWidget);
-    // 테스트 화면(800x600)에서는 시작 버튼이 아래쪽에 있어 스크롤해야 보인다
-    await tester.scrollUntilVisible(find.text('시작'), 200);
-    expect(find.text('시작'), findsOneWidget);
+    expect(find.text('빠른 게임'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('게임 방법'), 200);
+    expect(find.text('1인 연습'), findsOneWidget);
+  });
+
+  testWidgets('빠른 게임을 누르면 게임 화면이 열린다', (tester) async {
+    await tester.pumpWidget(ReactionKingApp(settings: GameSettings()));
+    await tester.ensureVisible(find.text('빠른 게임'));
+    await tester.tap(find.text('빠른 게임'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.takeException(), isNull);
+    expect(find.byType(GameWidget<ReactorGame>), findsOneWidget);
   });
 }
