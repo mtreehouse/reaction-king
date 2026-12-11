@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="reaction_king"
+        android:label="반응왕"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
