@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 ///
 /// 게임은 일정 간격으로 [nextFrame]을 호출해 문제(프레임)를 바꾼다.
 /// [isTarget]이 true인 순간에 누르면 득점, false일 때 누르면 감점.
+///
+/// 움직이는 모드는 [frameSeconds]로 프레임 길이를 직접 정하고,
+/// [update]에서 시간에 따라 [isTarget]을 바꾼다.
 abstract class MiniGame {
   /// 모드 이름 (인트로에 크게 표시)
   String get title;
@@ -13,16 +16,27 @@ abstract class MiniGame {
   /// 언제 눌러야 하는지 (인트로·플레이 중 상단에 표시)
   String get hint;
 
-  /// 현재 프레임이 "눌러야 하는" 상태인지
+  /// 지금 누르면 득점인지
   bool get isTarget;
 
-  /// 다음 프레임 생성. [wantTarget]이면 정답 프레임을 만든다.
+  /// 다음 프레임 생성. [wantTarget]이면 정답(이 나오는) 프레임을 만든다.
   void nextFrame(Random rnd, bool wantTarget);
 
-  /// 화면 반쪽 크기 [size] 안에 현재 프레임을 그린다.
+  /// 현재 프레임을 [size] 영역 안에 그린다.
   /// 같은 내용이 위(180° 회전)·아래에 두 번 그려진다.
   void render(Canvas canvas, Size size);
+
+  /// 움직이는 모드의 프레임 길이(초). null이면 난이도 설정을 따른다.
+  double? get frameSeconds => null;
+
+  /// 움직이는 모드용. 플레이 중에만 호출된다.
+  void update(double dt) {}
 }
+
+T pick<T>(Random rnd, List<T> list) => list[rnd.nextInt(list.length)];
+
+double randRange(Random rnd, double a, double b) =>
+    a + rnd.nextDouble() * (b - a);
 
 // ───────────────────────── 그리기 도우미 ─────────────────────────
 
@@ -51,10 +65,33 @@ void drawText(
   tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
 }
 
-enum ShapeType { circle, square, triangle, diamond }
+/// 정사각형 작업 영역: 반쪽 화면 가운데의 min(w,h) 정사각형.
+/// 0~1 좌표를 화면 좌표로 바꿀 때 쓴다.
+class SquareMap {
+  SquareMap(Size size)
+      : side = min(size.width, size.height),
+        origin = Offset(
+          (size.width - min(size.width, size.height)) / 2,
+          (size.height - min(size.width, size.height)) / 2,
+        );
 
-void drawShape(
-    Canvas canvas, ShapeType type, Offset c, double r, Color color) {
+  final double side;
+  final Offset origin;
+
+  Offset p(double x, double y) => origin + Offset(x * side, y * side);
+  double l(double v) => v * side;
+}
+
+enum ShapeType { circle, square, triangle, diamond, hexagon, star }
+
+const shapeColors = [
+  Color(0xFFFF5C8A),
+  Color(0xFF5CC8FF),
+  Color(0xFFFFD25C),
+  Color(0xFF8CFF7A),
+];
+
+void drawShape(Canvas canvas, ShapeType type, Offset c, double r, Color color) {
   final paint = Paint()..color = color;
   switch (type) {
     case ShapeType.circle:
@@ -67,21 +104,46 @@ void drawShape(
         paint,
       );
     case ShapeType.triangle:
-      final p = Path()
-        ..moveTo(c.dx, c.dy - r)
-        ..lineTo(c.dx + r * 0.95, c.dy + r * 0.75)
-        ..lineTo(c.dx - r * 0.95, c.dy + r * 0.75)
-        ..close();
-      canvas.drawPath(p, paint);
+      canvas.drawPath(_poly(c, r, 3, -pi / 2), paint);
     case ShapeType.diamond:
       final p = Path()
         ..moveTo(c.dx, c.dy - r)
-        ..lineTo(c.dx + r * 0.8, c.dy)
+        ..lineTo(c.dx + r * 0.75, c.dy)
         ..lineTo(c.dx, c.dy + r)
-        ..lineTo(c.dx - r * 0.8, c.dy)
+        ..lineTo(c.dx - r * 0.75, c.dy)
         ..close();
       canvas.drawPath(p, paint);
+    case ShapeType.hexagon:
+      canvas.drawPath(_poly(c, r, 6, 0), paint);
+    case ShapeType.star:
+      final p = Path();
+      for (var i = 0; i < 10; i++) {
+        final rr = i.isEven ? r : r * 0.45;
+        final a = -pi / 2 + i * pi / 5;
+        final pt = c + Offset(cos(a) * rr, sin(a) * rr);
+        if (i == 0) {
+          p.moveTo(pt.dx, pt.dy);
+        } else {
+          p.lineTo(pt.dx, pt.dy);
+        }
+      }
+      p.close();
+      canvas.drawPath(p, paint);
   }
+}
+
+Path _poly(Offset c, double r, int n, double start) {
+  final p = Path();
+  for (var i = 0; i < n; i++) {
+    final a = start + i * 2 * pi / n;
+    final pt = c + Offset(cos(a) * r, sin(a) * r);
+    if (i == 0) {
+      p.moveTo(pt.dx, pt.dy);
+    } else {
+      p.lineTo(pt.dx, pt.dy);
+    }
+  }
+  return p..close();
 }
 
 /// 겹치지 않게 놓을 칸 좌표(0~1 비율)를 [count]개 고른다.
@@ -94,16 +156,29 @@ List<Offset> randomCells(Random rnd, int cols, int rows, int count) {
   }
   cells.shuffle(rnd);
   return cells.take(count).map((o) {
-    // 칸 안에서 살짝 흔들어 자연스럽게
     final jx = (rnd.nextDouble() - 0.5) * 0.3 / cols;
     final jy = (rnd.nextDouble() - 0.5) * 0.3 / rows;
     return Offset(o.dx + jx, o.dy + jy);
   }).toList();
 }
 
-const shapeColors = [
-  Color(0xFFFF5C8A),
-  Color(0xFF5CC8FF),
-  Color(0xFFFFD25C),
-  Color(0xFF8CFF7A),
-];
+/// 격자 [open] 위에서 a에서 b로 상하좌우로 갈 수 있는지 (BFS).
+bool gridConnected(List<List<bool>> open, Point<int> a, Point<int> b) {
+  final rows = open.length, cols = open[0].length;
+  if (!open[a.y][a.x] || !open[b.y][b.x]) return false;
+  final seen = List.generate(rows, (_) => List.filled(cols, false));
+  final queue = <Point<int>>[a];
+  seen[a.y][a.x] = true;
+  while (queue.isNotEmpty) {
+    final p = queue.removeLast();
+    if (p == b) return true;
+    for (final d in const [Point(1, 0), Point(-1, 0), Point(0, 1), Point(0, -1)]) {
+      final n = Point(p.x + d.x, p.y + d.y);
+      if (n.x < 0 || n.y < 0 || n.x >= cols || n.y >= rows) continue;
+      if (seen[n.y][n.x] || !open[n.y][n.x]) continue;
+      seen[n.y][n.x] = true;
+      queue.add(n);
+    }
+  }
+  return false;
+}

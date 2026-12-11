@@ -135,23 +135,54 @@ class _MenuScreenState extends State<MenuScreen> {
                   _choices<int>([0, 1, 2], difficulty, (v) => _diffNames[v],
                       (v) => difficulty = v)),
               _section(
-                '게임 모드',
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
+                '게임 모드 (${selected.length}/${allModes.length})',
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final m in allModes)
-                      FilterChip(
-                        label: Text(m.name),
-                        selected: selected.contains(m.id),
-                        onSelected: (on) => setState(() {
-                          if (on) {
-                            selected.add(m.id);
-                          } else if (selected.length > 1) {
-                            selected.remove(m.id);
-                          }
-                        }),
+                    Row(
+                      children: [
+                        TextButton(
+                          onPressed: () => setState(() =>
+                              selected.addAll(allModes.map((m) => m.id))),
+                          child: const Text('전체 선택'),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            selected
+                              ..clear()
+                              ..add(allModes.first.id);
+                          }),
+                          child: const Text('전체 해제'),
+                        ),
+                      ],
+                    ),
+                    for (final cat in ModeCategory.values) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10, bottom: 6),
+                        child: Text(cat.label,
+                            style: const TextStyle(
+                                color: Color(0xFF8E87C0), fontSize: 13)),
                       ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          for (final m
+                              in allModes.where((m) => m.category == cat))
+                            FilterChip(
+                              label: Text(m.name),
+                              selected: selected.contains(m.id),
+                              onSelected: (on) => setState(() {
+                                if (on) {
+                                  selected.add(m.id);
+                                } else if (selected.length > 1) {
+                                  selected.remove(m.id);
+                                }
+                              }),
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

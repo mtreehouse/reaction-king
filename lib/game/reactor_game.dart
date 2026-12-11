@@ -124,20 +124,23 @@ class ReactorGame extends FlameGame {
   }
 
   void _nextFrame() {
-    final wasTarget = _hasFrame && current.isTarget;
+    // 움직이는 모드는 프레임이 길어서 정답 확률을 높이고 연속 제한을 줄인다
+    final animated = current.frameSeconds != null;
+    final wasTarget = _hasFrame && !animated && current.isTarget;
     bool want;
     if (wasTarget) {
       want = false; // 정답이 연달아 나오지 않게
-    } else if (missStreak >= 5) {
+    } else if (missStreak >= (animated ? 2 : 5)) {
       want = true; // 너무 오래 안 나오지 않게
     } else {
-      want = rnd.nextDouble() < 0.3;
+      want = rnd.nextDouble() < (animated ? 0.6 : 0.3);
     }
     current.nextFrame(rnd, want);
     _hasFrame = true;
     missStreak = want ? 0 : missStreak + 1;
     frameTime = 0;
-    frameDuration = config.frameSeconds * (0.85 + rnd.nextDouble() * 0.3);
+    frameDuration = current.frameSeconds ??
+        config.frameSeconds * (0.85 + rnd.nextDouble() * 0.3);
   }
 
   @override
@@ -152,6 +155,7 @@ class ReactorGame extends FlameGame {
       }
     } else if (phase == Phase.playing) {
       frameTime += dt;
+      current.update(dt);
       if (frameTime >= frameDuration) _nextFrame();
     } else if (phase == Phase.hitPause) {
       if (phaseTime >= 1.3) {
