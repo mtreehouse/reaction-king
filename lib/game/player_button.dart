@@ -10,7 +10,7 @@ import 'reactor_game.dart';
 
 /// 화면 가장자리의 플레이어 버튼. 멀티터치로 동시에 눌러도 각각 인식된다.
 ///
-/// 구성: 판 쪽 가장자리 띠에 할 일(원본처럼, 잘리지 않게 크기 맞춤),
+/// 구성: 판 쪽 가장자리 띠에 "눌러서 시작"(설명 화면에서만),
 /// 그 아래 큰 점수(연습 모드는 "탭!"), 왼쪽 아래 "P1", 오른쪽 아래 +1/−1 팝업.
 class PlayerButton extends PositionComponent
     with TapCallbacks, HasGameReference<ReactorGame> {
@@ -78,17 +78,10 @@ class PlayerButton extends PositionComponent
     final h = rect.height;
     const dark = Color(0xDD000000);
 
-    // 판 쪽 가장자리 띠: 할 일 (원본 currentTaskUpper/Lower).
-    // 칸에 맞춰 글자를 줄여 여러 줄로 그리므로 잘리지 않는다.
-    final showHint = game.phase == Phase.playing ||
-        game.phase == Phase.result ||
-        game.phase == Phase.ready;
+    // 판 쪽 가장자리 띠: 설명은 시작 전 판에서 보여 주므로 버튼에는 "눌러서 시작"만 띄운다.
     final hintBand =
         Rect.fromLTRB(rect.left + 10, rect.top + 6, rect.right - 10, rect.top + h * 0.36);
-    if (showHint) {
-      drawTextFit(canvas, game.current.hint, hintBand,
-          maxSize: min(17, h * 0.13), minSize: 9, color: dark);
-    } else if (game.canStart) {
+    if (game.canStart) {
       drawTextFit(canvas, '눌러서 시작', hintBand,
           maxSize: min(17, h * 0.13), minSize: 9, color: dark);
     }
