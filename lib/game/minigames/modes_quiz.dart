@@ -36,13 +36,24 @@ abstract class _QuizGame extends TimedMiniGame {
 
   int _dryMs = 0;
 
+  /// 누가 눌러 판정이 난 뒤인지. 이때는 엔진이 플레이어 쪽 가장자리에
+  /// 결과와 정답 글자를 띄우므로 문제 글자를 판 가운데 쪽으로 줄여 올린다.
+  bool _answered = false;
+
   /// 새 문제를 만들고 정답 문제인지 돌려준다.
   /// [want]가 false면 반드시 오답 문제, true면 반드시 정답 문제, null이면 원본 확률대로.
   bool makeItem(Random rnd, {bool? want});
 
+  /// 지금 떠 있는 문제의 정답 글자. 모드마다 정한다. null이면 글자 없음.
+  String? get answer => null;
+
+  /// 문제 글자를 플레이어 쪽 절반 [size]에 그린다. (원본 middleText)
+  void paintQuestion(Canvas canvas, Size size);
+
   @override
   void startRound(Random rnd) {
     _dryMs = 0;
+    _answered = false;
     target = makeItem(rnd, want: false);
     timer(roundDelay, progress: true);
   }
@@ -56,10 +67,39 @@ abstract class _QuizGame extends TimedMiniGame {
     timer(roundDelay, progress: true);
   }
 
+  @override
+  String? get answerText => answer;
+
+  @override
+  void reveal(double t) {
+    _answered = true;
+  }
+
   /// 공용 판에는 그릴 것이 없다. 문제는 [renderFacing]에서 플레이어마다 그린다.
   @override
   void render(Canvas canvas, Size size) {}
+
+  @override
+  void renderFacing(Canvas canvas, Size size) {
+    if (!_answered) {
+      paintQuestion(canvas, size);
+      return;
+    }
+    // 판정 뒤: 아래쪽 가장자리(약 [_answerBand])에는 결과와 정답 글자가 뜬다.
+    // 문제 글자는 겹치지 않게 판 가운데 쪽 남은 자리에 통째로 줄여 그린다.
+    // 문제 글자는 절반 높이의 대략 80% 안쪽에 있으므로 그만큼이 남은 자리에 들어가게 줄인다.
+    final room = max(size.height - _answerBand, size.height * 0.2);
+    final k = min(1.0, room / (size.height * 0.8));
+    canvas.save();
+    canvas.translate(size.width * (1 - k) / 2, 0);
+    canvas.scale(k);
+    paintQuestion(canvas, size);
+    canvas.restore();
+  }
 }
+
+/// 판정 화면에서 엔진이 결과 띠와 정답 상자를 그리는 플레이어 쪽 가장자리 높이(px)
+const _answerBand = 118.0;
 
 /// 원본 픽셀 단위(짧은 변 320 기준)를 지금 화면 크기로 바꾸는 배율.
 double _scaleOf(Size facing) => facing.width / 320;
@@ -297,6 +337,39 @@ const _countries = <(String, String, String, double, double)>[
   ('사모아', '아피아', 'WS', 2944, 220),
 ];
 
+/// 정답 글자용 숫자. 100 이상은 반올림해 천 단위 쉼표, 10 이상은 반올림,
+/// 그보다 작으면 소수 첫째 자리까지(끝의 .0은 뺀다).
+String _num(double x) {
+  if (x >= 10) {
+    final digits = x.round().toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) buf.write(',');
+      buf.write(digits[i]);
+    }
+    return buf.toString();
+  }
+  final one = x.toStringAsFixed(1);
+  return one.endsWith('.0') ? one.substring(0, one.length - 2) : one;
+}
+
+/// 면적(km²): 1만 이상은 '998만㎢', 그 아래는 '9,104㎢', 1 아래는 '0.44㎢'
+String _areaText(double km2) {
+  if (km2 >= 10000) return '${_num(km2 / 10000)}만㎢';
+  if (km2 >= 1) return '${_num(km2)}㎢';
+  return '${km2.toStringAsFixed(2)}㎢';
+}
+
+/// 인구(명): 1억 이상은 '14.1억명', 1만 이상은 '5,170만명', 그 아래는 '800명'
+String _peopleText(double people) {
+  if (people >= 1e8) {
+    final eok = (people / 1e8).toStringAsFixed(1);
+    return '${eok.endsWith('.0') ? eok.substring(0, eok.length - 2) : eok}억명';
+  }
+  if (people >= 1e4) return '${_num(people / 1e4)}만명';
+  return '${_num(people)}명';
+}
+
 /// 서로 다른 두 번호를 같은 범위에서 고를 때 쓰는 도우미
 int _otherIndex(Random rnd, int n, int not) {
   var v = rnd.nextInt(n);
@@ -345,11 +418,18 @@ class StroopGame extends _QuizGame {
     }
     _word = _names[word];
     _color = _colors[color];
+    _colorName = _names[color];
     return color == word;
   }
 
+  /// 글자에 칠한 색의 이름
+  String _colorName = '파랑';
+
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  String? get answer => '글자 색: $_colorName';
+
+  @override
+  void paintQuestion(Canvas canvas, Size size) {
     _middleText(canvas, size, [_word], 50, _color);
   }
 }
@@ -407,7 +487,10 @@ class ChoseongGame extends _QuizGame {
   }
 
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  String? get answer => '$_word의 초성: ${choseong(_word)}';
+
+  @override
+  void paintQuestion(Canvas canvas, Size size) {
     _middleText(canvas, size, [_shown], 40, _gold, yFrac: 0.3);
     _middleText(canvas, size, [_word], 32, Colors.white, yFrac: 0.62);
   }
@@ -437,6 +520,9 @@ class SpellingGame extends _QuizGame {
 
   String _word = '설겆이';
 
+  /// 지금 문제의 바른 말
+  String _right = '설거지';
+
   @override
   String get title => '맞춤법';
   @override
@@ -452,11 +538,16 @@ class SpellingGame extends _QuizGame {
     final ok = want ?? rnd.nextInt(8) < 3;
     final p = pick(rnd, _pairs);
     _word = ok ? p.$1 : p.$2;
+    _right = p.$1;
     return ok;
   }
 
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  String? get answer =>
+      _word == _right ? '바른 말: $_right (맞음)' : '바른 말: $_right ($_word ✕)';
+
+  @override
+  void paintQuestion(Canvas canvas, Size size) {
     _middleText(canvas, size, [_word], 40, Colors.white);
   }
 }
@@ -492,12 +583,19 @@ class CapitalGame extends _QuizGame {
     final city = keep ? country : _otherIndex(rnd, _pool, country);
     _country = _countries[country].$1;
     _city = _countries[city].$2;
+    _capital = _countries[country].$2;
     _color = pick(rnd, _textColors);
     return city == country;
   }
 
+  /// 지금 나라의 진짜 수도
+  String _capital = '';
+
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  String? get answer => '$_country의 수도: $_capital';
+
+  @override
+  void paintQuestion(Canvas canvas, Size size) {
     _middleText(canvas, size, [_country, _city], 25, _color);
   }
 }
@@ -534,11 +632,18 @@ class FlagGame extends _QuizGame {
     final flag = keep ? country : _otherIndex(rnd, _pool, country);
     _name = _countries[country].$1;
     _flag = flagEmoji(_countries[flag].$3);
+    _flagName = _countries[flag].$1;
     return flag == country;
   }
 
+  /// 지금 보이는 국기의 나라 이름
+  String _flagName = '';
+
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  String? get answer => '이 국기: $_flagName';
+
+  @override
+  void paintQuestion(Canvas canvas, Size size) {
     // 원본처럼 국기 아래에 나라 이름을 쓰고, 둘 다 왼쪽 가장자리에서 조금 들어온 곳에 맞춘다.
     final s = _scaleOf(size);
     final left = 40 * s;
@@ -612,11 +717,26 @@ class OrderGame extends _QuizGame {
       text.substring(cuts[0], cuts[1]),
       text.substring(cuts[1]),
     ].map((l) => l.split('').join(' ')).toList();
+    _answerLine = _orderAnswer(text, source);
     return text == source;
   }
 
+  /// 처음으로 어긋난 자리를 짚는다. 예: 'ABDC…'면 'C 자리에 D'.
+  /// (글자 이름마다 받침이 달라 조사를 붙이지 않는 말로 쓴다)
+  static String _orderAnswer(String text, String source) {
+    for (var i = 0; i < source.length; i++) {
+      if (text[i] != source[i]) return '순서 틀림: ${source[i]} 자리에 ${text[i]}';
+    }
+    return '순서대로 맞음';
+  }
+
+  String _answerLine = '';
+
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  String? get answer => _answerLine;
+
+  @override
+  void paintQuestion(Canvas canvas, Size size) {
     _middleText(canvas, size, _lines, 25, Colors.white);
   }
 }
@@ -625,6 +745,12 @@ class OrderGame extends _QuizGame {
 
 class EquationGame extends _QuizGame {
   String _text = '';
+
+  /// 지금 식의 바른 결과
+  String _right = '';
+
+  @override
+  String? get answer => '정답: $_right';
   Color _color = Colors.white;
 
   @override
@@ -674,11 +800,25 @@ class EquationGame extends _QuizGame {
         n = rnd.nextInt(primeMax);
       }
       _text = '$n = 소수';
+      _right = _primeAnswer(n);
     } else {
       _fraction(rnd, correct, fracMax, fracBottom);
     }
     return correct;
   }
+
+  /// 소수면 '97 → 소수 맞음', 아니면 가장 작은 약수로 나눈 곱을 보여 준다.
+  static String _primeAnswer(int n) {
+    if (_isPrime(n)) return '$n → 소수 맞음';
+    for (var i = 2; i * i <= n; i++) {
+      if (n % i == 0) return '$n = $i × ${n ~/ i} (소수 아님)';
+    }
+    return '$n → 소수 아님';
+  }
+
+  /// '2.50' → '2.5', '3.00' → '3'
+  static String _trim(String s) =>
+      s.contains('.') ? s.replaceFirst(RegExp(r'\.?0+$'), '') : s;
 
   /// a + b = c 또는 c − b = a. 결과는 [limit]를 넘지 않는다.
   void _addSub(Random rnd, bool correct, int limit, bool subtract) {
@@ -699,6 +839,7 @@ class EquationGame extends _QuizGame {
       }
     }
     _text = subtract ? '$shown − $b = $a' : '$a + $b = $shown';
+    _right = subtract ? '$sum − $b = $a' : '$a + $b = $sum';
   }
 
   /// a × b = c 또는 c ÷ b = a. 곱은 [limit]를 넘지 않는다.
@@ -720,6 +861,7 @@ class EquationGame extends _QuizGame {
       }
     }
     _text = divide ? '$shown ÷ $b = $a' : '$a × $b = $shown';
+    _right = divide ? '$prod ÷ $b = $a' : '$a × $b = $prod';
   }
 
   /// 분수와 정수 크기 비교. 예: 7/3 > 2
@@ -744,10 +886,16 @@ class EquationGame extends _QuizGame {
     final leftSmaller = left < right;
     final sign = (leftSmaller == correct) ? '<' : '>';
     _text = fracFirst ? '$top/$bottom $sign $whole' : '$whole $sign $top/$bottom';
+    // 바른 부등호와 분수의 실제 값을 함께 보여 준다
+    final realSign = left < right ? '<' : '>';
+    final frac = '$top/$bottom';
+    final real = fracFirst ? '$frac $realSign $whole' : '$whole $realSign $frac';
+    final exact = (value * 100 - (value * 100).round()).abs() < 1e-9;
+    _right = '$real ($frac ${exact ? '=' : '≈'} ${_trim(value.toStringAsFixed(2))})';
   }
 
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  void paintQuestion(Canvas canvas, Size size) {
     _middleText(canvas, size, [_text], 35, _color);
   }
 }
@@ -814,11 +962,27 @@ class CountryCompareGame extends _QuizGame {
     }
     _text = '${_countries[a].$1} > ${_countries[b].$1}';
     _color = pick(rnd, _textColors);
+    _left = a;
+    _right = b;
     return _value(a) > _value(b);
   }
 
+  /// 지금 문제의 왼쪽·오른쪽 나라 번호
+  int _left = 0, _right = 1;
+
+  /// 원본처럼 판정 뒤 두 나라의 실제 값을 보여 준다. 예: '러시아 1,708만㎢ > 캐나다 998만㎢'
   @override
-  void renderFacing(Canvas canvas, Size size) {
+  String? get answer {
+    final va = _value(_left), vb = _value(_right);
+    final sign = va > vb ? '>' : (va < vb ? '<' : '=');
+    return '${_countries[_left].$1} ${_format(va)} $sign '
+        '${_countries[_right].$1} ${_format(vb)}';
+  }
+
+  String _format(double v) => _isArea ? _areaText(v) : _peopleText(v * 1000);
+
+  @override
+  void paintQuestion(Canvas canvas, Size size) {
     _middleText(canvas, size, [_unit], 20, _muted, yFrac: 0.27);
     _middleText(canvas, size, [_text], 25, _color, yFrac: 0.47);
   }

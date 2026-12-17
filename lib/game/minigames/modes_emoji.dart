@@ -344,12 +344,13 @@ class _VehicleFindGame extends FindThingGame {
     final cx = size.width / 2;
     // 도로 폭 방향은 판이 좁으면 줄인다
     final lateral = min(s, (size.width - 8) / _roadWidth);
-    final road = Rect.fromLTRB(cx - _roadWidth / 2 * lateral, 66 * s,
-        cx + _roadWidth / 2 * lateral, (66 + _roadLength) * s);
+    // 보기 차는 판의 아래쪽 끝(화면 왼쪽)에 둔다. 위쪽 끝(화면 오른쪽) 가운데에는 일시정지 버튼이 있다.
+    final road = Rect.fromLTRB(cx - _roadWidth / 2 * lateral, 4 * s,
+        cx + _roadWidth / 2 * lateral, (4 + _roadLength) * s);
 
     // 찾을 차 (하얀 실루엣)
     final sample = Rect.fromCenter(
-        center: Offset(cx, 35 * s), width: 62 * s, height: 52 * s);
+        center: Offset(cx, size.height - 35 * s), width: 62 * s, height: 52 * s);
     canvas.drawRRect(RRect.fromRectAndRadius(sample, Radius.circular(5 * s)),
         Paint()..color = AppColors.bg2);
     _paintEmoji(canvas, _kinds[_targetType], sample.center, 44 * s,

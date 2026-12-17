@@ -31,6 +31,9 @@ const _icons = <(ShapeType, Color)>[
   (ShapeType.hexagon, _orange),
 ];
 
+/// 정답 글자에 쓰는 [_icons]의 모양 기호 (ThreeItems는 앞 5종만 쓴다)
+const _iconGlyphs = ['●', '■', '▲', '★', '◆', '⬢'];
+
 void _drawTurned(Canvas canvas, ShapeType type, Offset c, double r, Color color,
     double angle) {
   if (angle == 0) {
@@ -69,6 +72,42 @@ void _drawSlot(Canvas canvas, Offset topLeft, double side, double s) {
   );
 }
 
+// ───────────────────────── 판정 뒤 정답 보여 주기 ─────────────────────────
+
+/// 판정 뒤 정답 연출에 흐른 시간을 기억한다. 연출 중이 아니면 -1.
+/// 연출 중에는 update가 불리지 않으므로 판은 누른 순간의 모습 그대로 멈춰 있다.
+/// 각 모드의 startRound에서 [_revealT]를 -1로 되돌린다.
+mixin _RevealClock on MiniGame {
+  double _revealT = -1;
+
+  @override
+  void reveal(double t) => _revealT = t;
+
+  /// 연출 시작 [start]초 뒤부터 [dur]초 동안 0→1로 부드럽게 오르는 진행도.
+  /// 연출 중이 아니면 0.
+  double _revealK([double dur = 0.5, double start = 0]) {
+    if (_revealT < 0) return 0;
+    final x = ((_revealT - start) / dur).clamp(0.0, 1.0);
+    return x * x * (3 - 2 * x);
+  }
+}
+
+/// 정답 항목을 두르는 흰 고리. [k]는 0~1 진행도(투명도).
+void _drawRing(Canvas canvas, Offset c, double r, double k, double s) {
+  if (k <= 0) return;
+  canvas.drawCircle(
+    c,
+    r,
+    Paint()
+      ..color = _white.withValues(alpha: k)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3 * s,
+  );
+}
+
+/// 정답이 아닌 항목을 흐리게 할 때의 불투명도 배율
+double _dimmed(double k) => 1 - 0.75 * k;
+
 // ───────────────────────── 같은 모양 2개 (Pairs) ─────────────────────────
 
 class _Lane {
@@ -82,7 +121,7 @@ class _Lane {
 /// 원본 Pairs: 가운데 두 줄(가운데 ±50)에 아이콘 4개씩이 서로 반대 방향으로 흘러가며 돈다.
 /// 새 아이콘은 1/6 확률(마지막 허용 뒤 7~20초 사이엔 1/2)로만 짝을 만들 수 있다.
 /// 화면에 보이는 아이콘 중 같은 것이 2개 있으면 정답.
-class PairShapesGame extends MiniGame {
+class PairShapesGame extends MiniGame with _RevealClock {
   static const _iconSize = 64.0, _iconGap = 20.0, _laneOffset = 50.0;
   static const _step = _iconSize + _iconGap;
   static const _perLane = 320 ~/ (64 + 20) + 1; // 4
@@ -102,6 +141,8 @@ class PairShapesGame extends MiniGame {
   String get hint => '모양·색이 똑같은 2개가 있을 때!';
   @override
   bool get isTarget => _target;
+  @override
+  double get revealSeconds => 0.6;
 
   @override
   void init(Random rnd) {
@@ -110,6 +151,7 @@ class PairShapesGame extends MiniGame {
 
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     // 원본은 짝이 없을 때까지 다시 뽑는다. 서로 다른 8개를 고르는 것과 같다.
     final kinds = List.generate(_kinds.length, (i) => i)..shuffle(rnd);
     for (var l = 0; l < 2; l++) {
@@ -153,6 +195,22 @@ class PairShapesGame extends MiniGame {
       }
     }
     return pairs;
+  }
+
+  /// 눈에 보이는 아이콘 중 2개 이상 있는 종류 (정답 연출용)
+  Set<int> _pairKinds() {
+    final seen = <int, int>{};
+    for (final lane in _lanes) {
+      for (var i = 0; i < lane.kind.length; i++) {
+        final k = lane.kind[i];
+        if (k < 0 || _alpha(_center(lane, i)) < 0.35) continue;
+        seen[k] = (seen[k] ?? 0) + 1;
+      }
+    }
+    return {
+      for (final e in seen.entries)
+        if (e.value >= 2) e.key,
+    };
   }
 
   void _newItem(Random rnd, _Lane lane, int idx) {
@@ -217,6 +275,9 @@ class PairShapesGame extends MiniGame {
   @override
   void render(Canvas canvas, Size size) {
     final s = size.height / 320;
+    // 정답 연출: 똑같은 아이콘에 고리를 두르고 나머지는 흐리게
+    final rk = _revealK();
+    final pairs = rk > 0 ? _pairKinds() : const <int>{};
     for (var l = 0; l < 2; l++) {
       final lane = _lanes[l];
       final x = size.width / 2 + (l == 0 ? _laneOffset : -_laneOffset) * s;
@@ -224,11 +285,14 @@ class PairShapesGame extends MiniGame {
         final k = lane.kind[i];
         if (k < 0) continue;
         final c = _center(lane, i);
-        final a = _alpha(c);
+        var a = _alpha(c);
         if (a <= 0) continue;
+        final hl = a >= 0.35 && pairs.contains(k);
+        if (!hl) a *= _dimmed(rk);
         final (type, color) = _kinds[k];
         _drawTurned(canvas, type, Offset(x, c * s), 26 * s,
             shapeColors[color].withValues(alpha: a), lane.angle[i] * pi / 180);
+        if (hl) _drawRing(canvas, Offset(x, c * s), 36 * s, rk, s);
       }
     }
   }
@@ -239,7 +303,7 @@ class PairShapesGame extends MiniGame {
 /// 원본 ThreeItems: 가운데 2열 × 3칸, 아이콘 5종. 시작은 2칸만 차 있고
 /// roundDelay마다 다음 칸(가장 오래된 칸)에 새 아이콘이 들어온다. 같은 아이콘이 3개 이상이면 정답.
 /// 각 열의 아이콘은 가까운 플레이어 쪽을 향해 돌아가 있다.
-class ThreeSameGame extends TimedMiniGame {
+class ThreeSameGame extends TimedMiniGame with _RevealClock {
   static const _kindCount = 5;
   final _items = List.filled(6, -1);
   int _cursor = 0;
@@ -250,6 +314,8 @@ class ThreeSameGame extends TimedMiniGame {
   String get title => '같은 모양 3개';
   @override
   String get hint => '같은 모양이 3개 있을 때!';
+  @override
+  double get revealSeconds => 0.6;
 
   @override
   void init(Random rnd) {
@@ -264,8 +330,40 @@ class ThreeSameGame extends TimedMiniGame {
     return false;
   }
 
+  List<int> _kindCounts() {
+    final counts = List.filled(_kindCount, 0);
+    for (final k in _items) {
+      if (k >= 0) counts[k]++;
+    }
+    return counts;
+  }
+
+  /// 정답 연출에서 강조할 종류: 3개 이상인 종류, 없으면 가장 많은(2개) 종류
+  Set<int> _shownKinds() {
+    final counts = _kindCounts();
+    final most = counts.reduce(max);
+    if (most < 2) return const {};
+    final need = min(most, 3);
+    return {
+      for (var k = 0; k < _kindCount; k++)
+        if (counts[k] >= need) k,
+    };
+  }
+
+  @override
+  String? get answerText {
+    final counts = _kindCounts();
+    final three = [
+      for (var k = 0; k < _kindCount; k++)
+        if (counts[k] >= 3) '${_iconGlyphs[k]} ${counts[k]}개',
+    ];
+    if (three.isNotEmpty) return '${three.join(' · ')} 같음';
+    return '같은 모양 최대 ${counts.reduce(max)}개';
+  }
+
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     _items.fillRange(0, 6, -1);
     _items[0] = rnd.nextInt(_kindCount);
     _items[1] = rnd.nextInt(_kindCount);
@@ -301,13 +399,20 @@ class ThreeSameGame extends TimedMiniGame {
   void render(Canvas canvas, Size size) {
     final s = size.height / 320;
     final (slots, side) = _slotLayout(size);
+    // 정답 연출: 같은 모양(3개 또는 가장 많은 2개)에 고리, 나머지는 흐리게
+    final rk = _revealK();
+    final shown = rk > 0 ? _shownKinds() : const <int>{};
     for (var i = 0; i < 6; i++) {
       _drawSlot(canvas, slots[i], side, s);
       final k = _items[i];
       if (k < 0) continue;
       final (type, color) = _icons[k];
-      _drawTurned(canvas, type, slots[i] + Offset(side / 2, side / 2),
-          side * 0.34, color, i < 3 ? pi / 2 : -pi / 2);
+      final hl = shown.contains(k);
+      final c = slots[i] + Offset(side / 2, side / 2);
+      _drawTurned(canvas, type, c, side * 0.34,
+          hl ? color : color.withValues(alpha: _dimmed(rk)),
+          i < 3 ? pi / 2 : -pi / 2);
+      if (hl) _drawRing(canvas, c, side * 0.46, rk, s);
     }
   }
 }
@@ -316,7 +421,7 @@ class ThreeSameGame extends TimedMiniGame {
 
 /// 원본 FiveDifferent: ThreeItems와 같은 2열 × 3칸, 아이콘 6종.
 /// 시작은 2칸, roundDelay마다 한 칸씩 바뀐다. 서로 다른 아이콘이 5종 이상 보이면 정답.
-class FiveDifferentGame extends TimedMiniGame {
+class FiveDifferentGame extends TimedMiniGame with _RevealClock {
   static const _kindCount = 6;
   final _items = List.filled(6, -1);
   int _cursor = 0;
@@ -327,6 +432,11 @@ class FiveDifferentGame extends TimedMiniGame {
   String get title => '다 다른 모양';
   @override
   String get hint => '서로 다른 모양이 5개 이상일 때!';
+  @override
+  double get revealSeconds => 0.6;
+  @override
+  String? get answerText =>
+      '서로 다른 모양 ${_items.where((k) => k >= 0).toSet().length}개 (5개부터)';
 
   @override
   void init(Random rnd) {
@@ -335,6 +445,7 @@ class FiveDifferentGame extends TimedMiniGame {
 
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     _items.fillRange(0, 6, -1);
     _items[0] = rnd.nextInt(_kindCount);
     _items[1] = rnd.nextInt(_kindCount);
@@ -374,13 +485,19 @@ class FiveDifferentGame extends TimedMiniGame {
   void render(Canvas canvas, Size size) {
     final s = size.height / 320;
     final (slots, side) = _slotLayout(size);
+    // 정답 연출: 종류마다 처음 나온 하나에 고리, 겹치는 것은 흐리게
+    final rk = _revealK();
+    final seen = <int>{};
     for (var i = 0; i < 6; i++) {
       _drawSlot(canvas, slots[i], side, s);
       final k = _items[i];
       if (k < 0) continue;
       final (type, color) = _icons[k];
-      drawShape(canvas, type, slots[i] + Offset(side / 2, side / 2),
-          side * 0.34, color);
+      final first = seen.add(k);
+      final c = slots[i] + Offset(side / 2, side / 2);
+      drawShape(canvas, type, c, side * 0.34,
+          first ? color : color.withValues(alpha: _dimmed(rk)));
+      if (first) _drawRing(canvas, c, side * 0.46, rk, s);
     }
   }
 }
@@ -390,7 +507,10 @@ class FiveDifferentGame extends TimedMiniGame {
 /// 원본 Positive: 가운데에 +와 −가 격자로 깔려 있고(쉬움 5×7 ~ 매우 어려움 33×49),
 /// 아주 짧은 간격으로 칸들이 대각선으로 흐르는 물결과 점점 커지는 편향에 따라 +/−로 바뀐다.
 /// 한 칸은 바뀐 뒤 한동안(changeFrequency 틱 이상) 다시 바뀌지 않는다. +가 절반보다 많으면 정답.
-class PlusMinusGame extends MiniGame {
+class PlusMinusGame extends MiniGame with _RevealClock {
+  /// 정답 연출: 기호들이 +는 한쪽 끝부터, −는 나머지로 모이는 시간, 그 뒤 진 쪽이 흐려지는 시간
+  static const _gatherSec = 1.0, _dimSec = 0.3;
+
   int _cols = 5, _rows = 7;
   int _tickMs = 76; // 원본 timer(70)·timer(5~10)이 실제로 돌던 간격
   int _changeFrequency = 90;
@@ -407,6 +527,17 @@ class PlusMinusGame extends MiniGame {
   String get hint => '+가 −보다 많을 때!';
   @override
   bool get isTarget => _target;
+  @override
+  double get revealSeconds => _gatherSec + _dimSec;
+
+  int get _plusCount => _plus.where((p) => p).length;
+
+  @override
+  String? get answerText {
+    final p = _plusCount, m = _plus.length - p;
+    final verdict = p == m ? '같음' : (p > m ? '+ 많음' : '− 많음');
+    return '+ $p개 · − $m개 → $verdict';
+  }
 
   @override
   void init(Random rnd) {
@@ -423,6 +554,7 @@ class PlusMinusGame extends MiniGame {
 
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     for (var i = 0; i < _plus.length; i++) {
       _plus[i] = rnd.nextInt(10) < 3;
     }
@@ -478,11 +610,23 @@ class PlusMinusGame extends MiniGame {
     final x0 = (size.width - _cols * cell) / 2;
     final y0 = 40 * s;
     final long = cell * 0.8, thick = max(cell * 0.24, 1.0);
+    // 정답 연출: +는 판 한쪽 끝 줄부터, −는 그 뒤를 차례로 채우도록 모은다.
+    // 칸 수가 홀수×홀수라 판의 가운데 선을 +가 넘으면 + 승. 그 뒤 진 쪽을 흐리게.
+    final gather = _revealK(_gatherSec);
+    final dim = _revealK(_dimSec, _gatherSec);
+    final plusTotal = gather > 0 ? _plusCount : 0;
+    var plusSeen = 0, minusSeen = 0;
+    Offset cellCenter(int x, int y) =>
+        Offset(x0 + (x + 0.5) * cell, y0 + (y + 0.5) * cell);
     final plus = Path(), minus = Path();
     var i = 0;
     for (var x = 0; x < _cols; x++) {
       for (var y = 0; y < _rows; y++) {
-        final c = Offset(x0 + (x + 0.5) * cell, y0 + (y + 0.5) * cell);
+        var c = cellCenter(x, y);
+        if (gather > 0) {
+          final j = _plus[i] ? plusSeen++ : plusTotal + minusSeen++;
+          c = Offset.lerp(c, cellCenter(j % _cols, j ~/ _cols), gather)!;
+        }
         // 원본처럼 −는 논리 y 방향 막대 → 플레이어가 보기엔 가로 막대
         final bar = Rect.fromCenter(center: c, width: thick, height: long);
         if (_plus[i]) {
@@ -495,8 +639,30 @@ class PlusMinusGame extends MiniGame {
         i++;
       }
     }
-    canvas.drawPath(plus, Paint()..color = shapeColors[2]);
-    canvas.drawPath(minus, Paint()..color = shapeColors[1]);
+    final plusWins = plusTotal * 2 > _plus.length;
+    final minusWins = plusTotal * 2 < _plus.length;
+    canvas.drawPath(
+        plus,
+        Paint()
+          ..color = shapeColors[2]
+              .withValues(alpha: minusWins ? 1 - 0.8 * dim : 1));
+    canvas.drawPath(
+        minus,
+        Paint()
+          ..color = shapeColors[1]
+              .withValues(alpha: plusWins ? 1 - 0.8 * dim : 1));
+    if (gather > 0) {
+      // 절반 자리 표시선
+      final midY = y0 + _rows * cell / 2;
+      canvas.drawLine(
+        Offset(x0 - 6 * s, midY),
+        Offset(x0 + _cols * cell + 6 * s, midY),
+        Paint()
+          ..color = _white.withValues(alpha: gather)
+          ..strokeWidth = 3 * s
+          ..strokeCap = StrokeCap.round,
+      );
+    }
   }
 }
 
@@ -513,7 +679,7 @@ class _Mover {
 /// 원본 FindCircle: 200×300 영역 안에서 사각형 30~60개가 제각각 목표점을 향해 계속 떠다닌다.
 /// 0.9초마다 1/6 확률로 빨간 작은 원이 어느 사각형 자리 "밑에" 생긴다(사각형이 비켜나야 보인다).
 /// 원이 생기면 그 판이 끝날 때까지 정답이다.
-class FindCircleGame extends TimedMiniGame {
+class FindCircleGame extends TimedMiniGame with _RevealClock {
   static const _areaW = 200.0, _areaH = 300.0, _delayMs = 900;
   static const _colors = [
     Color(0xFF5CC8FF), // 파랑 (쉬움은 이 색만)
@@ -534,6 +700,8 @@ class FindCircleGame extends TimedMiniGame {
   String get title => '원 찾기';
   @override
   String get hint => '동그라미가 보이면!';
+  @override
+  double get revealSeconds => 0.6;
 
   @override
   void init(Random rnd) {
@@ -557,6 +725,7 @@ class FindCircleGame extends TimedMiniGame {
 
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     _circle = null;
     target = false;
     _quiet = 0;
@@ -608,6 +777,9 @@ class FindCircleGame extends TimedMiniGame {
     canvas.save();
     canvas.clipRect(area);
     canvas.drawRect(area, Paint()..color = _wellColor);
+    // 정답 연출: 사각형을 걷어 내(흐리게) 밑에 숨은 원이 있는지 보여 준다
+    final rk = _revealK();
+    final boxAlpha = 1 - 0.8 * rk;
     final black = Paint()..color = _black;
     final circle = _circle;
     if (circle != null) {
@@ -615,13 +787,24 @@ class FindCircleGame extends TimedMiniGame {
       canvas.drawCircle(c, 11 * s, black);
       canvas.drawCircle(c, 10 * s, Paint()..color = _circleColor);
     }
+    final boxBlack = Paint()..color = _black.withValues(alpha: boxAlpha);
     for (final b in _boxes) {
       final r = Rect.fromCenter(
           center: area.topLeft + Offset(b.x, b.y) * s,
           width: b.size * s,
           height: b.size * s);
-      canvas.drawRect(r.inflate(s), black);
-      canvas.drawRect(r, Paint()..color = b.color);
+      canvas.drawRect(r.inflate(s), boxBlack);
+      canvas.drawRect(
+          r, Paint()..color = b.color.withValues(alpha: boxAlpha));
+    }
+    if (circle != null) {
+      final c = area.topLeft + circle * s;
+      _drawRing(canvas, c, 17 * s, rk, s);
+      // 걷힌 사각형 위로 원을 다시 또렷하게
+      if (rk > 0) {
+        canvas.drawCircle(
+            c, 10 * s, Paint()..color = _circleColor.withValues(alpha: rk));
+      }
     }
     canvas.restore();
   }
@@ -638,8 +821,12 @@ class _Thing extends _Mover {
 /// 원본 CountShapes: 180×180 영역에서 세모(빨강 계열)·네모(초록 계열)·동그라미(파랑 계열)가
 /// 서로 밀어내며 떠다닌다. 판의 양쪽 끝에 각 플레이어를 향한 식("세모 > 5", "네모 = 동그라미" 등)이
 /// 있고 roundDelay마다 새 식으로 바뀐다(1/3 확률로 참). 식이 맞으면 정답.
-class CountShapesGame extends TimedMiniGame {
+class CountShapesGame extends TimedMiniGame with _RevealClock {
   static const _area = 180.0;
+  static const _glyphs = ['▲', '■', '●'];
+
+  /// 정답 연출에서 식의 왼쪽·오른쪽 항을 한 줄씩 세워 두는 영역 안 y (판 가운데 쪽)
+  static const _rowLeftY = 48.0, _rowRightY = 92.0;
   static const _eq = 0, _gt = 1, _lt = 2;
   static const _typeColors = [
     Color(0xFFFF5C8A), // 세모
@@ -658,6 +845,19 @@ class CountShapesGame extends TimedMiniGame {
   String get title => '개수 세기';
   @override
   String get hint => '개수 비교식이 맞을 때!';
+  @override
+  double get revealSeconds => 1.0;
+
+  /// 실제 개수와 실제 대소, 보여 준 식이 맞는지. 예: '▲ 4개 < 5 → 틀림'
+  @override
+  String? get answerText {
+    final a = _counts[_left];
+    final b = _rightIsNumber ? _right : _counts[_right];
+    final rel = a == b ? '=' : (a > b ? '>' : '<');
+    final rhs = _rightIsNumber ? '$_right' : '${_glyphs[_right]} $b개';
+    final ok = _equationHolds() ? '맞음' : '틀림';
+    return '${_glyphs[_left]} $a개 $rel $rhs → $ok';
+  }
 
   @override
   void init(Random rnd) {
@@ -669,6 +869,7 @@ class CountShapesGame extends TimedMiniGame {
 
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     final half = _maxPerType ~/ 2;
     for (var t = 0; t < 3; t++) {
       _counts[t] = rnd.nextInt(half) + half;
@@ -770,7 +971,8 @@ class CountShapesGame extends TimedMiniGame {
   }
 
   static void _drawThing(
-      Canvas canvas, int type, Offset c, double size, Color color, double s) {
+      Canvas canvas, int type, Offset c, double size, Color color, double s,
+      {double alpha = 1}) {
     void one(double sz, Paint p) {
       switch (type) {
         case 0:
@@ -788,8 +990,8 @@ class CountShapesGame extends TimedMiniGame {
       }
     }
 
-    one(size + 2 * s, Paint()..color = _black);
-    one(size, Paint()..color = color);
+    one(size + 2 * s, Paint()..color = _black.withValues(alpha: alpha));
+    one(size, Paint()..color = color.withValues(alpha: alpha));
   }
 
   /// 한 플레이어 쪽 식 (100×45 단위). [angle]로 그 플레이어를 향하게 돌린다.
@@ -814,6 +1016,59 @@ class CountShapesGame extends TimedMiniGame {
     canvas.restore();
   }
 
+  /// 정답 연출: 식에 나온 모양을 한 줄씩 세워(왼쪽 항은 위 줄, 오른쪽 항은 아래 줄) 길이로 비교하게 한다.
+  /// 오른쪽 항이 숫자면 그 수만큼 빈 동그라미를 세운다. 식에 없는 모양은 흐려진다. [k]는 0~1 진행도.
+  void _renderCountReveal(Canvas canvas, Offset origin, double s, double k) {
+    final rightType = _rightIsNumber ? -1 : _right;
+    final nLeft = _counts[_left];
+    final nRight = _rightIsNumber ? _right : _counts[_right];
+    final most = max(max(nLeft, nRight), 1);
+    final step = min(24.0, 168 / most);
+    final startX = (_area - most * step) / 2 + step / 2;
+    final rowSize = min(22.0, step * 0.8);
+    // 두 줄의 바탕 (같은 길이라 줄 길이를 바로 비교할 수 있다)
+    final band = Paint()..color = _wellColor.withValues(alpha: 0.85 * k);
+    for (final y in const [_rowLeftY, _rowRightY]) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(origin.dx + (startX - step / 2 - 4) * s,
+                origin.dy + (y - 16) * s, (most * step + 8) * s, 32 * s),
+            Radius.circular(6 * s)),
+        band,
+      );
+    }
+    // 식에 없는 모양은 제자리에서 흐리게
+    for (final t in _things) {
+      if (t.type == _left || t.type == rightType) continue;
+      _drawThing(canvas, t.type, origin + Offset(t.x, t.y) * s, t.size * s,
+          t.color, s,
+          alpha: 1 - 0.85 * k);
+    }
+    // 식에 나온 모양은 줄로 모은다
+    var rankLeft = 0, rankRight = 0;
+    for (final t in _things) {
+      final isLeft = t.type == _left;
+      if (!isLeft && t.type != rightType) continue;
+      final rank = isLeft ? rankLeft++ : rankRight++;
+      final to =
+          Offset(startX + rank * step, isLeft ? _rowLeftY : _rowRightY);
+      final at = Offset.lerp(Offset(t.x, t.y), to, k)!;
+      _drawThing(canvas, t.type, origin + at * s,
+          (t.size + (rowSize - t.size) * k) * s,
+          Color.lerp(t.color, _typeColors[t.type], k)!, s);
+    }
+    if (_rightIsNumber) {
+      final ring = Paint()
+        ..color = _white.withValues(alpha: k)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2 * s;
+      for (var i = 0; i < nRight; i++) {
+        canvas.drawCircle(origin + Offset(startX + i * step, _rowRightY) * s,
+            rowSize * 0.4 * s, ring);
+      }
+    }
+  }
+
   @override
   void render(Canvas canvas, Size size) {
     final s = size.height / 320;
@@ -823,9 +1078,14 @@ class CountShapesGame extends TimedMiniGame {
     canvas.save();
     canvas.clipRect(rect);
     canvas.drawRect(rect, Paint()..color = _slotColor);
-    for (final t in _things) {
-      _drawThing(canvas, t.type, origin + Offset(t.x, t.y) * s, t.size * s,
-          t.color, s);
+    final rk = _revealK(0.9);
+    if (rk <= 0) {
+      for (final t in _things) {
+        _drawThing(canvas, t.type, origin + Offset(t.x, t.y) * s, t.size * s,
+            t.color, s);
+      }
+    } else {
+      _renderCountReveal(canvas, origin, s, rk);
     }
     canvas.restore();
     // 원본처럼 영역 위쪽 띠의 양 끝에, 각 플레이어를 향해 하나씩
@@ -851,6 +1111,21 @@ class DiceGame extends TimedMiniGame {
   String get title => '주사위';
   @override
   String get hint => '빨강 합 = 파랑 합일 때!';
+
+  /// 두 색의 눈 합. 예: '빨강 9 · 파랑 7 → 다름'
+  @override
+  String? get answerText {
+    var red = 0, blue = 0;
+    for (final it in _items) {
+      if (it < 0) continue;
+      if (it < 6) {
+        red += it + 1;
+      } else {
+        blue += it - 5;
+      }
+    }
+    return '빨강 $red · 파랑 $blue → ${red == blue ? '같음' : '다름'}';
+  }
 
   @override
   void init(Random rnd) {
@@ -965,7 +1240,7 @@ class DiceGame extends TimedMiniGame {
 /// 원본 FrownySmiley: 4×6 = 24개의 웃는 얼굴(색·방향 제각각). 판 시작 후 약 4초가 지나면
 /// 0.2초마다 1/6 확률로 하나가 찡그린 얼굴로 바뀌어 10틱(약 2초) 동안 있다가 돌아오고,
 /// 다시 10틱 쉰다. 얼굴들은 난이도에 따라 가끔(매우 어려움은 자주) 90° 단위로 돌아간다.
-class SadFaceGame extends TimedMiniGame {
+class SadFaceGame extends TimedMiniGame with _RevealClock {
   static const _cols = 4, _rows = 6, _n = _cols * _rows;
   static const _tickMs = 200, _maxFrownTicks = 10;
 
@@ -979,6 +1254,8 @@ class SadFaceGame extends TimedMiniGame {
   String get title => '슬픈 얼굴';
   @override
   String get hint => '슬픈 얼굴이 있을 때!';
+  @override
+  double get revealSeconds => 0.6;
 
   @override
   void init(Random rnd) {
@@ -987,6 +1264,7 @@ class SadFaceGame extends TimedMiniGame {
 
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     for (var i = 0; i < _n; i++) {
       _smiling[i] = true;
       _turn[i] = rnd.nextInt(4);
@@ -1029,6 +1307,8 @@ class SadFaceGame extends TimedMiniGame {
     final x0 = size.width / 2 - _cols * cell / 2;
     final y0 = size.height / 2 - _rows * cell / 2;
     final r = cell * 0.44;
+    // 정답 연출: 슬픈 얼굴에 고리, 웃는 얼굴은 흐리게
+    final rk = _revealK();
     final dark = Paint()..color = AppColors.board;
     final mouth = Paint()
       ..color = AppColors.board
@@ -1039,10 +1319,15 @@ class SadFaceGame extends TimedMiniGame {
     for (var x = 0; x < _cols; x++) {
       for (var y = 0; y < _rows; y++) {
         final c = Offset(x0 + (x + 0.5) * cell, y0 + (y + 0.5) * cell);
+        final a = _smiling[i] ? _dimmed(rk) : 1.0;
+        dark.color = AppColors.board.withValues(alpha: a);
+        mouth.color = AppColors.board.withValues(alpha: a);
+        if (!_smiling[i]) _drawRing(canvas, c, cell * 0.5, rk, s);
         canvas.save();
         canvas.translate(c.dx, c.dy);
         canvas.rotate(_turn[i] * pi / 2);
-        canvas.drawCircle(Offset.zero, r, Paint()..color = _colors[i]);
+        canvas.drawCircle(
+            Offset.zero, r, Paint()..color = _colors[i].withValues(alpha: a));
         canvas.drawCircle(Offset(-r * 0.36, -r * 0.28), r * 0.13, dark);
         canvas.drawCircle(Offset(r * 0.36, -r * 0.28), r * 0.13, dark);
         if (_smiling[i]) {
@@ -1117,7 +1402,7 @@ class WhiteGame extends TimedMiniGame {
 /// 원본 FourInALine: 7열 × 5줄 판에 빨강·노랑이 번갈아 아무 열에 떨어진다(시작은 4개).
 /// 판마다 떨어지는 방향이 두 플레이어 쪽으로 번갈아 바뀐다.
 /// 판이 다 차면 새로 시작한다. 같은 것이 [need]개 한 줄(가로·세로·대각선)이면 정답.
-class LineUpGame extends TimedMiniGame {
+class LineUpGame extends TimedMiniGame with _RevealClock {
   LineUpGame.three()
       : cols = 3,
         rows = 3,
@@ -1144,6 +1429,8 @@ class LineUpGame extends TimedMiniGame {
   @override
   String get hint =>
       need == 3 ? '같은 표시 3개가 한 줄일 때!' : '같은 색 4개가 한 줄일 때!';
+  @override
+  double get revealSeconds => 0.6;
 
   @override
   void init(Random rnd) {
@@ -1214,8 +1501,36 @@ class LineUpGame extends TimedMiniGame {
     return false;
   }
 
+  /// 한 줄을 이룬 칸 번호들 (정답 연출용, [_hasLine]과 같은 방식으로 찾는다)
+  Set<int> _lineCells() {
+    const dirs = [(1, 1), (0, 1), (-1, 1), (1, 0)];
+    final out = <int>{};
+    for (var x = 0; x < cols; x++) {
+      for (var y = 0; y < rows; y++) {
+        final v = _at(x, y);
+        if (v == 0) continue;
+        for (final (dx, dy) in dirs) {
+          var k = 1;
+          while (k < need) {
+            final nx = x + dx * k, ny = y + dy * k;
+            if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) break;
+            if (_at(nx, ny) != v) break;
+            k++;
+          }
+          if (k == need) {
+            for (var j = 0; j < need; j++) {
+              out.add((x + dx * j) * rows + (y + dy * j));
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     _reset(rnd);
     target = false;
     _quiet = 0;
@@ -1265,15 +1580,18 @@ class LineUpGame extends TimedMiniGame {
           size.height / 2 - cols * r + r + x * 2 * r);
     }
 
+    // 정답 연출: 한 줄을 이룬 칸에 고리, 나머지 표시는 흐리게
+    final rk = _revealK();
+    final line = rk > 0 ? _lineCells() : const <int>{};
     if (need == 3) {
-      _renderThree(canvas, s, r, at);
+      _renderThree(canvas, s, r, at, rk, line);
     } else {
-      _renderFour(canvas, size, s, r, at);
+      _renderFour(canvas, size, s, r, at, rk, line);
     }
   }
 
-  void _renderThree(
-      Canvas canvas, double s, double r, Offset Function(int, int) at) {
+  void _renderThree(Canvas canvas, double s, double r,
+      Offset Function(int, int) at, double rk, Set<int> line) {
     final cellPaint = Paint()..color = _slotColor;
     final ring = Paint()
       ..color = shapeColors[1]
@@ -1291,6 +1609,11 @@ class LineUpGame extends TimedMiniGame {
                 Rect.fromCenter(center: c, width: 1.9 * r, height: 1.9 * r),
                 Radius.circular(6 * s)),
             cellPaint);
+        final inLine = line.contains(x * rows + y);
+        final a = inLine ? 1.0 : _dimmed(rk);
+        ring.color = shapeColors[1].withValues(alpha: a);
+        cross.color = shapeColors[0].withValues(alpha: a);
+        if (inLine) _drawRing(canvas, c, r * 0.92, rk, s);
         switch (_at(x, y)) {
           case 1:
             canvas.drawCircle(c, r * 0.62, ring);
@@ -1304,7 +1627,7 @@ class LineUpGame extends TimedMiniGame {
   }
 
   void _renderFour(Canvas canvas, Size size, double s, double r,
-      Offset Function(int, int) at) {
+      Offset Function(int, int) at, double rk, Set<int> line) {
     final board = Rect.fromCenter(
         center: size.center(Offset.zero),
         width: rows * 2 * r + 8 * s,
@@ -1317,12 +1640,19 @@ class LineUpGame extends TimedMiniGame {
       for (var y = 0; y < rows; y++) {
         final c = at(x, y);
         final v = _at(x, y);
-        final color = switch (v) { 1 => red, 2 => yellow, _ => _wellColor };
+        final inLine = line.contains(x * rows + y);
+        // 빈칸은 그대로, 줄에 들지 않은 말은 우물 색 쪽으로 흐리게
+        final dim = v == 0 || inLine ? 0.0 : 0.75 * rk;
+        final color = Color.lerp(
+            switch (v) { 1 => red, 2 => yellow, _ => _wellColor },
+            _wellColor,
+            dim)!;
         canvas.drawCircle(c, r * 0.86, Paint()..color = color);
         if (v != 0) {
           canvas.drawCircle(c, r * 0.5,
               Paint()..color = Color.lerp(color, _black, 0.15)!);
         }
+        if (inLine) _drawRing(canvas, c, r * 0.95, rk, s);
       }
     }
   }

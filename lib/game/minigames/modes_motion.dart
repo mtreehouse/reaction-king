@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -35,11 +36,20 @@ class CollideGame extends TimedMiniGame {
   final List<Color> _colors = [shapeColors[0], shapeColors[1]];
   bool _hasItems = false;
   double _sinceSharp = 0;
+  double _revealT = -1; // 정답 연출이 시작된 뒤 흐른 초 (-1 = 연출 전)
 
   @override
   String get title => '부딪히는 도형';
   @override
   String get hint => '가림막 뒤에서 두 도형이 부딪힐 때!';
+
+  // 판정 뒤: 가림막을 걷어 누른 순간 두 도형이 정말 닿았는지 보여 준다
+  @override
+  double get revealSeconds => 0.5;
+  @override
+  String? get answerText => target ? '부딪힘!' : '안 부딪힘';
+  @override
+  void reveal(double t) => _revealT = t;
 
   @override
   void init(Random rnd) {
@@ -66,6 +76,7 @@ class CollideGame extends TimedMiniGame {
   @override
   void startRound(Random rnd) {
     _sinceSharp = 0;
+    _revealT = -1;
     _setItems(rnd);
     target = false;
     timer(100);
@@ -153,10 +164,37 @@ class CollideGame extends TimedMiniGame {
     return u >= 0 && u <= d && v >= 0 && v <= d;
   }
 
+  /// 두 도형이 닿은 곳(교차하는 변의 교점 평균, 단위). 교점을 못 구하면 두 중심의 가운데.
+  Offset _contactPoint() {
+    final a = _corners(0, 0, 1);
+    final b = _corners(1, 0, 1);
+    var sum = Offset.zero;
+    var n = 0;
+    for (var i = 0; i < a.length; i++) {
+      final p1 = a[i], p2 = a[(i + 1) % a.length];
+      for (var j = 0; j < b.length; j++) {
+        final p3 = b[j], p4 = b[(j + 1) % b.length];
+        if (!_segmentsCross(p1, p2, p3, p4)) continue;
+        final d = (p4.dy - p3.dy) * (p2.dx - p1.dx) -
+            (p4.dx - p3.dx) * (p2.dy - p1.dy);
+        if (d == 0) continue;
+        final u = (p4.dx - p3.dx) * (p1.dy - p3.dy) -
+            (p4.dy - p3.dy) * (p1.dx - p3.dx);
+        sum += p1 + (p2 - p1) * (u / d);
+        n++;
+      }
+    }
+    if (n > 0) return sum / n.toDouble();
+    return Offset((_offset[0] + _offset[1]) / 2, (_y[0] + _y[1]) / 2);
+  }
+
   @override
   void render(Canvas canvas, Size size) {
     if (!_hasItems) return;
     final s = size.height / 320;
+    // 정답 연출: 가림막을 0.35초 동안 걷어 낸다
+    final cover =
+        _revealT < 0 ? 1.0 : 1 - (_revealT / 0.35).clamp(0.0, 1.0);
     for (var i = 0; i < 2; i++) {
       // 위·아래 가장자리에 가까우면 흐리게 (원본과 같음)
       final alpha = (min(_y[i], 320 - _y[i]) * 4 / 255).clamp(0.0, 1.0);
@@ -176,13 +214,47 @@ class CollideGame extends TimedMiniGame {
     final zone = Rect.fromLTRB(
         3, (160 - _zone / 2) * s, size.width - 3, (160 + _zone / 2) * s);
     final rr = RRect.fromRectAndRadius(zone, Radius.circular(6 * s));
-    canvas.drawRRect(rr, Paint()..color = const Color(0xFF2C2560));
+    if (cover > 0) {
+      canvas.drawRRect(
+          rr, Paint()..color = const Color(0xFF2C2560).withValues(alpha: cover));
+      canvas.drawRRect(
+          rr,
+          Paint()
+            ..color = AppColors.bg1.withValues(alpha: cover)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2 * s);
+    }
+    if (_revealT < 0) return;
+    // 가림막이 있던 자리는 옅은 테두리로 남긴다
     canvas.drawRRect(
         rr,
         Paint()
-          ..color = AppColors.bg1
+          ..color = _line.withValues(alpha: 0.35 * (1 - cover))
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2 * s);
+          ..strokeWidth = 1.5 * s);
+    if (!target) return;
+    // 닿았으면 두 도형 테두리를 노랗게, 닿은 곳에 고리를 퍼뜨린다
+    final glow = (_revealT / 0.25).clamp(0.0, 1.0);
+    const hit = Color(0xFFFFD54F);
+    for (var i = 0; i < 2; i++) {
+      canvas.drawPath(
+          Path()..addPolygon(_corners(i, size.width / 2, s), true),
+          Paint()
+            ..color = hit.withValues(alpha: glow)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3.5 * s);
+    }
+    final p = _contactPoint();
+    final c = Offset(size.width / 2 + p.dx * s, p.dy * s);
+    final pulse = (_revealT * 1.6) % 1;
+    canvas.drawCircle(
+        c,
+        (8 + 22 * pulse) * s,
+        Paint()
+          ..color = hit.withValues(alpha: glow * (1 - pulse))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3 * s);
+    canvas.drawCircle(c, 5 * s, Paint()..color = hit.withValues(alpha: glow));
   }
 }
 
@@ -202,6 +274,7 @@ class AlignBarsGame extends MiniGame {
   List<int> _speed = [];
   List<int> _density = [];
   List<double> _position = [];
+  double _revealT = -1; // 정답 연출이 시작된 뒤 흐른 초 (-1 = 연출 전)
 
   @override
   String get title => '초록 구역';
@@ -210,6 +283,22 @@ class AlignBarsGame extends MiniGame {
 
   @override
   bool get isTarget => _speed.isNotEmpty && _aligned(_time);
+
+  // 판정 뒤: 띠 밖에 있던 줄의 막대를 빨갛게 표시한다
+  @override
+  double get revealSeconds => 0.5;
+  @override
+  String? get answerText {
+    if (_speed.isEmpty) return null;
+    var inside = 0;
+    for (var i = 0; i < _lanes; i++) {
+      if (_laneAligned(i, _time)) inside++;
+    }
+    return '초록 띠 안: $inside / $_lanes줄';
+  }
+
+  @override
+  void reveal(double t) => _revealT = t;
 
   @override
   void init(Random rnd) {
@@ -284,6 +373,7 @@ class AlignBarsGame extends MiniGame {
 
   @override
   void startRound(Random rnd) {
+    _revealT = -1;
     // 원본: 판마다 레인 속도·간격을 새로 뽑는다(시작 위치는 모두 0).
     // 보장: 지금은 맞지 않고, 15초(450프레임) 안에 0.1초 이상 맞는 때가 오는 조합만 쓴다.
     for (var tries = 0; tries < 60; tries++) {
@@ -318,6 +408,9 @@ class AlignBarsGame extends MiniGame {
             (_length / 2 + _zoneWidth / 2) * s),
         Paint()..color = const Color(0xFF2E9E5B).withValues(alpha: 0.75));
     final laneW = (w - 10) / _lanes;
+    // 정답 연출: 띠 밖 줄은 빨갛게, 띠 안 줄의 막대는 흰 테두리로
+    final show = _revealT < 0 ? 0.0 : (_revealT / 0.3).clamp(0.0, 1.0);
+    const bad = Color(0xFFFF4D5E);
     for (var i = 0; i < _lanes; i++) {
       final left = 5 + i * laneW;
       if (i > 0) {
@@ -328,17 +421,38 @@ class AlignBarsGame extends MiniGame {
               ..color = _line.withValues(alpha: 0.08)
               ..strokeWidth = 1);
       }
+      final inside = show > 0 && _laneAligned(i, _time);
+      if (show > 0 && !inside) {
+        canvas.drawRect(Rect.fromLTWH(left, 0, laneW, size.height),
+            Paint()..color = bad.withValues(alpha: 0.18 * show));
+      }
       final sp = _spacing(i);
+      // 띠 가운데에 가장 가까운 막대 (연출에서 강조할 막대)
+      var nearest = _firstPos(i, _time);
+      for (var p = nearest; p < _length; p += sp) {
+        if ((p - _length / 2).abs() < (nearest - _length / 2).abs()) {
+          nearest = p;
+        }
+      }
       for (var p = _firstPos(i, _time); p < _length; p += sp) {
         final alpha = (min(p, _length - p) * 2 / 255).clamp(0.0, 1.0);
         if (alpha <= 0) continue;
         // 판정과 그림이 맞도록 막대의 가운데를 위치에 둔다
-        canvas.drawRRect(
-            RRect.fromRectAndRadius(
-                Rect.fromLTWH(left + 2, (p - _barWidth / 2) * s, laneW - 4,
-                    _barWidth * s),
-                Radius.circular(3 * s)),
-            Paint()..color = const Color(0xFFFFD25C).withValues(alpha: alpha));
+        final bar = RRect.fromRectAndRadius(
+            Rect.fromLTWH(
+                left + 2, (p - _barWidth / 2) * s, laneW - 4, _barWidth * s),
+            Radius.circular(3 * s));
+        var color = const Color(0xFFFFD25C);
+        if (show > 0 && !inside) color = Color.lerp(color, bad, show)!;
+        canvas.drawRRect(bar, Paint()..color = color.withValues(alpha: alpha));
+        if (show > 0 && inside && p == nearest) {
+          canvas.drawRRect(
+              bar,
+              Paint()
+                ..color = Colors.white.withValues(alpha: show)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 2.5 * s);
+        }
       }
     }
   }
@@ -359,9 +473,33 @@ class CountdownGame extends TimedMiniGame {
   @override
   String get hint => '?가 나와도 속으로 세다가 0이 지나면!';
 
+  double _revealT = -1; // 정답 연출이 시작된 뒤 흐른 초 (-1 = 연출 전)
+
   // 원본은 0이 되기 4ms 전에 누른 것까지 정답으로 쳤다
   @override
   bool get isTarget => target || (_running && _elapsedMs >= _totalMs - 4);
+
+  /// 누른 순간 '?' 뒤에 있던 실제 숫자 (0이 지났으면 0)
+  int get _realCount {
+    final left = _totalMs - _elapsedMs;
+    return isTarget ? 0 : (left / 1000).ceil();
+  }
+
+  // 판정 뒤: '?' 자리에 실제 숫자를 띄우고, 0까지 남은(지난) 시간을 글자로 알려 준다
+  @override
+  double get revealSeconds => 0.5;
+  @override
+  String? get answerText {
+    if (!_running) return null;
+    final left = _totalMs - _elapsedMs;
+    if (isTarget) {
+      return '0 지나고 ${(max(0.0, -left) / 1000).toStringAsFixed(1)}초';
+    }
+    return '아직 $_realCount (0까지 ${(left / 1000).toStringAsFixed(1)}초)';
+  }
+
+  @override
+  void reveal(double t) => _revealT = t;
 
   @override
   void startRound(Random rnd) {
@@ -381,6 +519,7 @@ class CountdownGame extends TimedMiniGame {
     }
     _elapsedMs = 0;
     _running = true;
+    _revealT = -1;
     target = false;
     timer(_totalMs); // 원본도 진행 막대는 그리지 않는다
   }
@@ -403,6 +542,21 @@ class CountdownGame extends TimedMiniGame {
     if (!_running) return;
     final left = _totalMs - _elapsedMs;
     const orange = Color(0xFFFF9A3D);
+    if (_revealT >= 0) {
+      // 정답 연출: '?'를 실제 숫자로 바꿔 튀어나오게 한다.
+      // 아래쪽 가장자리는 결과 글자가 덮으므로 판 가운데 쪽에 그린다.
+      final k = (_revealT / 0.3).clamp(0.0, 1.0);
+      final pop = 1 + 0.35 * sin(k * pi);
+      final fontSize = 65 * size.width / 320;
+      final y = max(fontSize * 0.6,
+          min(size.height / 2, size.height - 120 - fontSize * 0.55));
+      final color = isTarget ? const Color(0xFF5BE37D) : const Color(0xFFFF4D5E);
+      drawText(canvas, '$_realCount', Offset(size.width / 2, y),
+          size: fontSize * pop,
+          color: color.withValues(alpha: max(0.25, k)),
+          weight: FontWeight.w900);
+      return;
+    }
     String text;
     Color color;
     if (left < _blindMs) {
@@ -435,11 +589,25 @@ class MouseCheeseGame extends TimedMiniGame {
   List<List<List<int>>> _tiles = [];
   int _mazeIn = 0, _mazeOut = 0;
   double _sinceTarget = 0;
+  double _revealT = -1; // 정답 연출이 시작된 뒤 흐른 초 (-1 = 연출 전)
 
   @override
   String get title => '쥐와 치즈';
   @override
   String get hint => '쥐가 길을 따라 치즈까지 갈 수 있을 때!';
+
+  // 판정 뒤: 쥐가 실제로 가는 길을 1초 동안 그려 치즈에 닿는지(막히는지) 보여 준다
+  static const _walkSeconds = 1.0;
+  @override
+  double get revealSeconds => _walkSeconds + 0.2;
+  @override
+  String? get answerText {
+    if (_tiles.isEmpty) return null;
+    return _route().$2 == _mazeOut ? '길 있음 · 치즈 도착' : '길 막힘 · 치즈에 못 감';
+  }
+
+  @override
+  void reveal(double t) => _revealT = t;
 
   @override
   void init(Random rnd) {
@@ -454,6 +622,7 @@ class MouseCheeseGame extends TimedMiniGame {
   @override
   void startRound(Random rnd) {
     _sinceTarget = 0;
+    _revealT = -1;
     // 판 시작은 정답이 아닌 미로로
     target = _createMaze(rnd, allowCorrect: false);
     timer(_roundDelay, progress: true);
@@ -542,6 +711,50 @@ class MouseCheeseGame extends TimedMiniGame {
       }
     }
     return (steps, x >= _cols ? y : -1);
+  }
+
+  /// 쥐([_mazeIn])에서 출발한 길을 조각 단위로 따라간다. [_trace]와 같은 규칙.
+  /// 조각: (종류 0 = 타일 안 길, 1 = 위 테두리 U자, 2 = 아래 테두리 U자, 타일 x, 타일 y, 들어온 출입구, 나간 출입구).
+  /// 반환: (조각들, 오른쪽으로 나간 줄 또는 -1, 마지막 줄)
+  (List<(int, int, int, int, int)>, int, int) _route() {
+    final pieces = <(int, int, int, int, int)>[];
+    var x = 0, y = _mazeIn, gate = 1;
+    while (x >= 0 && x < _cols) {
+      final out = _partner(_tiles[x][y], gate);
+      pieces.add((0, x, y, gate, out));
+      final tx = x;
+      switch (out) {
+        case 1:
+          x--;
+          gate = 4;
+        case 2:
+          y--;
+          gate = 6;
+        case 3:
+          y--;
+          gate = 5;
+        case 4:
+          x++;
+          gate = 1;
+        case 5:
+          y++;
+          gate = 3;
+        default:
+          y++;
+          gate = 2;
+      }
+      if (y >= _rows) {
+        gate += 3;
+        y--;
+        pieces.add((2, tx, y, out, gate));
+      }
+      if (y < 0) {
+        gate -= 3;
+        y++;
+        pieces.add((1, tx, y, out, gate));
+      }
+    }
+    return (pieces, x >= _cols ? y : -1, y);
   }
 
   /// 미로를 만들고 치즈 위치를 정한다. 정답 미로면 true.
@@ -697,7 +910,95 @@ class MouseCheeseGame extends TimedMiniGame {
             Paint()..color = _line.withValues(alpha: 0.45));
       }
     }
+    if (_revealT >= 0) _drawRoute(canvas, at, u, ox, oy);
     canvas.restore();
+  }
+
+  /// 정답 연출: 쥐가 가는 길을 앞에서부터 그려 나간다. 치즈에 닿으면 초록, 아니면 빨강.
+  void _drawRoute(Canvas canvas, Offset Function(int, int, Offset) at, double u,
+      double ox, double oy) {
+    final (pieces, exitRow, lastRow) = _route();
+    final ok = exitRow >= 0 && exitRow == _mazeOut;
+    final color = ok ? const Color(0xFF5BE37D) : const Color(0xFFFF4D5E);
+    final lx = ox, rx = ox + _tileW * _cols * u;
+    double rowY(int y) => oy + (y + 0.5) * _tileH * u;
+
+    // 쥐 칸 → 타일 길 → 오른쪽(또는 왼쪽) 끝까지 한 줄로 이은 경로
+    final path = Path()
+      ..moveTo(lx - 8 * u, rowY(_mazeIn))
+      ..lineTo(lx, rowY(_mazeIn));
+    final reach = 18 * u;
+    for (final (kind, x, y, a, b) in pieces) {
+      if (kind == 0) {
+        final pa = at(x, y, _gatePos[a]!), pb = at(x, y, _gatePos[b]!);
+        path
+          ..lineTo(pa.dx, pa.dy)
+          ..cubicTo(
+              pa.dx + _gateDir[a]!.dx * reach,
+              pa.dy + _gateDir[a]!.dy * reach,
+              pb.dx + _gateDir[b]!.dx * reach,
+              pb.dy + _gateDir[b]!.dy * reach,
+              pb.dx,
+              pb.dy);
+      } else {
+        final top = kind == 1;
+        final ey = top ? 0 : _rows;
+        final f = at(x, ey, Offset(_gatePos[a]!.dx, 0));
+        final g = at(x, ey, Offset(_gatePos[b]!.dx, 0));
+        final bulge = (top ? -_edgeH : _edgeH) * 0.9 * u;
+        path.cubicTo(f.dx, f.dy + bulge, g.dx, g.dy + bulge, g.dx, g.dy);
+      }
+    }
+    final Offset end;
+    if (exitRow >= 0) {
+      end = Offset(rx + (ok ? 8 : 10) * u, rowY(exitRow));
+      path.lineTo(end.dx, end.dy);
+    } else {
+      end = Offset(lx - 10 * u, rowY(lastRow));
+      path.lineTo(end.dx, end.dy);
+    }
+
+    final k = (_revealT / _walkSeconds).clamp(0.0, 1.0);
+    final glow = Paint()
+      ..color = color.withValues(alpha: 0.35)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 11 * u
+      ..strokeCap = StrokeCap.round;
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 5 * u
+      ..strokeCap = StrokeCap.round;
+    for (final m in path.computeMetrics()) {
+      final shown = m.extractPath(0, m.length * k);
+      canvas.drawPath(shown, glow);
+      canvas.drawPath(shown, line);
+      final head = m.getTangentForOffset(m.length * k)?.position;
+      if (head != null && k < 1) {
+        canvas.drawCircle(head, 6 * u, Paint()..color = Colors.white);
+        canvas.drawCircle(head, 4 * u, Paint()..color = color);
+      }
+    }
+    if (k < 1) return;
+    // 길 끝: 치즈면 고리가 퍼지고, 막다른 길이면 X 표시
+    final pulse = ((_revealT - _walkSeconds) * 1.4) % 1;
+    if (ok) {
+      canvas.drawCircle(
+          end + Offset(_sideW / 2 * u - 8 * u, 0),
+          (12 + 12 * pulse) * u,
+          Paint()
+            ..color = color.withValues(alpha: 1 - pulse)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3 * u);
+    } else {
+      final cross = Paint()
+        ..color = color
+        ..strokeWidth = 4 * u
+        ..strokeCap = StrokeCap.round;
+      final d = 7 * u;
+      canvas.drawLine(end - Offset(d, d), end + Offset(d, d), cross);
+      canvas.drawLine(end - Offset(d, -d), end + Offset(d, -d), cross);
+    }
   }
 }
 
@@ -721,6 +1022,8 @@ class DiggerGame extends MiniGame {
   int _delayMs = 20;
   double _waitMs = 0;
   double _elapsed = 0;
+  double _revealT = -1; // 정답 연출이 시작된 뒤 흐른 초 (-1 = 연출 전)
+  List<(int, int)>? _revealRoute; // 연출에서 그릴 길 (판정 순간의 땅 기준)
 
   @override
   String get title => '땅굴';
@@ -730,6 +1033,66 @@ class DiggerGame extends MiniGame {
   @override
   bool get isTarget =>
       _maze.isNotEmpty && _maze[1][1] == _maze[_rows - 2][_cols - 2];
+
+  // 판정 뒤: 두 파란 점을 잇는 굴을 따라 길을 그린다.
+  // 안 이어졌으면 벽을 가장 적게 허무는 길을 그리고, 막고 있는 벽을 빨갛게 표시한다.
+  static const _walkSeconds = 1.0;
+  @override
+  double get revealSeconds => _walkSeconds + 0.2;
+  @override
+  String? get answerText {
+    if (_maze.isEmpty) return null;
+    if (isTarget) return '이어짐!';
+    final walls =
+        _route().where((p) => _maze[p.$1][p.$2] == _wall).length;
+    return '안 이어짐 · 막힌 벽 $walls개';
+  }
+
+  @override
+  void reveal(double t) {
+    _revealT = t;
+    _revealRoute ??= _route();
+  }
+
+  /// 시작 칸에서 끝 칸까지 허물어야 하는 벽이 가장 적은 길 (0-1 BFS).
+  /// 굴은 나무 모양이라 이어져 있으면 굴만 지나는 하나뿐인 길이 나온다.
+  /// 기둥(짝수·짝수 칸)과 바깥 테두리는 원래 허물 수 없으므로 지나지 않는다.
+  List<(int, int)> _route() {
+    const start = (1, 1);
+    const goal = (_rows - 2, _cols - 2);
+    final dist = List.generate(_rows, (_) => List.filled(_cols, 1 << 30));
+    final prev = List.generate(
+        _rows, (_) => List<(int, int)?>.filled(_cols, null));
+    final queue = ListQueue<(int, int)>()..add(start);
+    dist[start.$1][start.$2] = 0;
+    while (queue.isNotEmpty) {
+      final (r, c) = queue.removeFirst();
+      if ((r, c) == goal) break;
+      for (final (dr, dc) in const [(1, 0), (-1, 0), (0, 1), (0, -1)]) {
+        final nr = r + dr, nc = c + dc;
+        if (nr <= 0 || nc <= 0 || nr >= _rows - 1 || nc >= _cols - 1) continue;
+        final wall = _maze[nr][nc] == _wall;
+        if (wall && nr.isEven && nc.isEven) continue;
+        final w = wall ? 1 : 0;
+        final nd = dist[r][c] + w;
+        if (nd >= dist[nr][nc]) continue;
+        dist[nr][nc] = nd;
+        prev[nr][nc] = (r, c);
+        if (w == 0) {
+          queue.addFirst((nr, nc));
+        } else {
+          queue.addLast((nr, nc));
+        }
+      }
+    }
+    final route = <(int, int)>[];
+    (int, int)? p = goal;
+    while (p != null) {
+      route.add(p);
+      p = prev[p.$1][p.$2];
+    }
+    return route.reversed.toList();
+  }
 
   @override
   void init(Random rnd) {
@@ -774,6 +1137,8 @@ class DiggerGame extends MiniGame {
     _delayMs = 20;
     _waitMs = _effectiveDelayMs(_delayMs);
     _elapsed = 0;
+    _revealT = -1;
+    _revealRoute = null;
   }
 
   @override
@@ -899,6 +1264,49 @@ class DiggerGame extends MiniGame {
                     .inflate(3 * u),
                 Radius.circular(6 * u)),
             tunnel);
+      }
+    }
+    // 정답 연출: 시작 칸에서부터 길을 1초 동안 그려 나간다.
+    // 굴은 노랑(이어짐) 또는 주황(안 이어짐), 막고 있는 벽은 빨갛게 깜빡인다.
+    final route = _revealRoute;
+    if (_revealT >= 0 && route != null) {
+      final k = (_revealT / _walkSeconds).clamp(0.0, 1.0);
+      // 길을 칸 가운데를 잇는 굵은 선으로, 앞에서부터 k만큼만
+      final reach = (route.length - 1) * k;
+      Offset center((int, int) p) => Offset(
+          ox + (_rows - 1 - p.$1 + 0.5) * cell, oy + (p.$2 + 0.5) * cell);
+      final line = Path();
+      final first = center(route.first);
+      line.moveTo(first.dx, first.dy);
+      for (var n = 1; n <= reach.ceil() && n < route.length; n++) {
+        final p = center(route[n]);
+        final q = center(route[n - 1]);
+        final f = min(1.0, reach - (n - 1));
+        final to = Offset.lerp(q, p, f)!;
+        line.lineTo(to.dx, to.dy);
+      }
+      final ok = isTarget;
+      canvas.drawPath(
+          line,
+          Paint()
+            ..color = ok ? const Color(0xFFFFD54F) : const Color(0xFFFF9A3D)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 5 * u
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round);
+      final blink = 0.55 + 0.45 * cos(_revealT * 2 * pi * 1.5);
+      final blocked = Paint()
+        ..color = const Color(0xFFFF4D5E).withValues(alpha: blink);
+      for (var n = 0; n <= reach.ceil() && n < route.length; n++) {
+        final (r, c) = route[n];
+        if (_maze[r][c] != _wall) continue;
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(
+                Rect.fromLTWH(
+                        ox + (_rows - 1 - r) * cell, oy + c * cell, cell, cell)
+                    .inflate(1 * u),
+                Radius.circular(3 * u)),
+            blocked);
       }
     }
     // 파란 점(시작·끝)은 굴 위에 그린다

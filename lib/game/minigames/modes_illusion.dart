@@ -54,36 +54,40 @@ class _ColorDrift {
       Color.fromARGB(255, _r.round(), _g.round(), _b.round());
 }
 
-/// 원본은 누군가 누른 뒤(판정 화면)에도 그림을 계속 움직여 두 길이를 맞대어 보여 줬다.
-/// 엔진은 판정 중에 update를 부르지 않으므로, update 없이 render만 이어지면
-/// 판정 화면으로 보고 그때부터 흐른 시간을 원본 프레임 수(30fps)로 돌려준다.
-class _Reveal {
-  final Stopwatch _watch = Stopwatch();
-  bool _updated = true;
+/// 판정 뒤 정답 연출 시계. 엔진이 판정 화면에서 [reveal]로 흐른 시간을 넣어 준다.
+/// 원본처럼 누군가 누른 뒤 그림을 움직여 두 길이·양을 맞대어 보여 준다.
+mixin _RevealClock on MiniGame {
+  double _rt = 0;
 
-  void reset() {
-    _updated = true;
-    _watch
-      ..stop()
-      ..reset();
-  }
+  /// 판정 뒤 흐른 원본 프레임 수(30fps). 진행 중이면 0.
+  double get revealFrames => _rt * 30;
 
-  /// update(=tick)마다 부른다.
-  void markUpdated() => _updated = true;
+  void resetReveal() => _rt = 0;
 
-  /// render에서 부른다. 진행 중이면 0, 판정 화면이면 경과 프레임 수.
-  double frames() {
-    if (_updated) {
-      _updated = false;
-      _watch
-        ..stop()
-        ..reset();
-      return 0;
-    }
-    if (!_watch.isRunning) _watch.start();
-    return _watch.elapsedMicroseconds / 1e6 * 30;
+  @override
+  void reveal(double t) => _rt = t;
+}
+
+/// 맞대어 본 두 길이의 끝을 이어 주는 기준선 (점선)
+void _guide(Canvas canvas, Offset a, Offset b, double s, double alpha) {
+  if (alpha <= 0) return;
+  final paint = Paint()
+    ..color = const Color(0xFFFFD54F).withValues(alpha: alpha)
+    ..strokeWidth = 2.5 * s;
+  final d = b - a;
+  final len = d.distance;
+  if (len <= 0) return;
+  final u = d / len;
+  const dash = 6.0, gap = 4.0;
+  for (var t = 0.0; t < len; t += (dash + gap) * s) {
+    final e = min(len, t + dash * s);
+    canvas.drawLine(a + u * t, a + u * e, paint);
   }
 }
+
+/// 두 길이로 정답 글자 만들기
+String _lengthAnswer(String what, int a, int b) =>
+    a == b ? '$what 길이 같음 ($a : $b)' : '$what 길이 다름 ($a : $b)';
 
 // ───────────────────────── 물 높이 ─────────────────────────
 
@@ -117,7 +121,7 @@ class _Vessel {
   }
 }
 
-class WaterLevelGame extends TimedMiniGame {
+class WaterLevelGame extends TimedMiniGame with _RevealClock {
   static const _maxVessels = 5;
   static const _minHeight = 20, _maxHeight = 50;
   static const _baseWidth = 50;
@@ -127,6 +131,18 @@ class WaterLevelGame extends TimedMiniGame {
   int _delayMs = 1000;
   double _minRatio = 0.1;
   double _dry = 0;
+  double _amtL = 0, _amtR = 0; // 양쪽에 부은 물 (넓이)
+
+  @override
+  double get revealSeconds => 1.4;
+
+  @override
+  String? get answerText {
+    if (_amtL == _amtR) return '양쪽 물의 양 같음';
+    final big = max(_amtL, _amtR), small = min(_amtL, _amtR);
+    final pct = ((big - small) / small * 100).round();
+    return '물의 양 다름 (한쪽이 $pct% 많음)';
+  }
 
   @override
   String get title => '물의 양';
@@ -207,6 +223,8 @@ class WaterLevelGame extends TimedMiniGame {
     }
     _pour(_left, l);
     _pour(_right, r);
+    _amtL = l;
+    _amtR = r;
     return same;
   }
 
@@ -230,14 +248,14 @@ class WaterLevelGame extends TimedMiniGame {
   }
 
   void _drawStack(Canvas canvas, List<_Vessel> stack, double cx, double baseY,
-      double s) {
-    final body = Paint()..color = _line.withValues(alpha: 0.14);
+      double s, {double fade = 1}) {
+    final body = Paint()..color = _line.withValues(alpha: 0.14 * fade);
     final edge = Paint()
-      ..color = _line.withValues(alpha: 0.55)
+      ..color = _line.withValues(alpha: 0.55 * fade)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.5 * s
       ..strokeJoin = StrokeJoin.round;
-    final water = Paint()..color = _accent.withValues(alpha: 0.9);
+    final water = Paint()..color = _accent.withValues(alpha: 0.9 * fade);
 
     var y = baseY;
     for (final v in stack) {
@@ -273,20 +291,56 @@ class WaterLevelGame extends TimedMiniGame {
     final s = _unit(size);
     final c = size.center(Offset.zero);
     final baseY = c.dy + 120 * s;
-    _drawStack(canvas, _left, c.dx - 60 * s, baseY, s);
-    _drawStack(canvas, _right, c.dx + 60 * s, baseY, s);
+    final rf = revealFrames;
+    if (rf <= 0) {
+      _drawStack(canvas, _left, c.dx - 60 * s, baseY, s);
+      _drawStack(canvas, _right, c.dx + 60 * s, baseY, s);
+      return;
+    }
+    // 판정 뒤: 그릇을 흐리게 하고, 양쪽 물을 똑같은 곧은 통에 옮겨 부어 높이를 맞대 본다
+    final p = min(1.0, rf / 30);
+    _drawStack(canvas, _left, c.dx - 60 * s, baseY, s, fade: 1 - 0.85 * p);
+    _drawStack(canvas, _right, c.dx + 60 * s, baseY, s, fade: 1 - 0.85 * p);
+    const tubeW = 44.0, tubeH = 220.0;
+    final k = tubeH * 0.9 / max(1.0, max(_amtL, _amtR));
+    final fill = min(1.0, rf / 36);
+    double levelOf(double amt) => baseY - amt * k * fill * s;
+    for (final (cx, amt) in [(c.dx - 60 * s, _amtL), (c.dx + 60 * s, _amtR)]) {
+      final tube = Rect.fromLTRB(
+          cx - tubeW / 2 * s, baseY - tubeH * s, cx + tubeW / 2 * s, baseY);
+      canvas.drawRect(tube, Paint()..color = _line.withValues(alpha: 0.12 * p));
+      canvas.drawRect(Rect.fromLTRB(tube.left, levelOf(amt), tube.right, baseY),
+          Paint()..color = _accent.withValues(alpha: p));
+      canvas.drawRect(
+          tube,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2 * s
+            ..color = _line.withValues(alpha: 0.8 * p));
+    }
+    // 다 부으면 한쪽 높이에 기준선
+    final g = ((rf - 36) / 6).clamp(0.0, 1.0);
+    final ly = levelOf(_amtL);
+    _guide(canvas, Offset(c.dx - 90 * s, ly), Offset(c.dx + 90 * s, ly), s, g);
   }
 }
 
 // ───────────────────────── 막대 길이 (T 착시) ─────────────────────────
 
-class TIllusionGame extends TimedMiniGame {
+class TIllusionGame extends TimedMiniGame with _RevealClock {
   int _delayMs = 2000, _steps = 4, _minDiff = 20;
   int _l1 = 100, _l2 = 100; // 가로 막대, 세로 막대 (원본 단위)
   double _angle = 10; // 도. 프레임당 1도씩 계속 돈다.
   double _dry = 0;
   final _color = _ColorDrift();
-  final _reveal = _Reveal();
+
+  @override
+  double get revealSeconds => 1.6;
+
+  @override
+  String? get answerText => _l1 == _l2
+      ? '가로·세로 길이 같음 ($_l1 : $_l2)'
+      : '가로·세로 길이 다름 ($_l1 : $_l2)';
 
   @override
   String get title => '막대 길이';
@@ -336,7 +390,7 @@ class TIllusionGame extends TimedMiniGame {
   @override
   void startRound(Random rnd) {
     _dry = 0;
-    _reveal.reset();
+    resetReveal();
     target = _setItems(rnd, first: true);
     timer(_delayMs, progress: true);
   }
@@ -350,7 +404,6 @@ class TIllusionGame extends TimedMiniGame {
 
   @override
   void tick(double dt, Random rnd) {
-    _reveal.markUpdated();
     _dry += dt;
     _angle = (_angle + 30 * dt) % 360;
     _color.step(dt, rnd);
@@ -359,7 +412,7 @@ class TIllusionGame extends TimedMiniGame {
   @override
   void render(Canvas canvas, Size size) {
     final s = _unit(size);
-    final rf = _reveal.frames();
+    final rf = revealFrames;
     final paint = Paint()
       ..color = _color.color
       ..strokeWidth = 20 * s
@@ -380,19 +433,32 @@ class TIllusionGame extends TimedMiniGame {
     }
     canvas.drawLine(Offset(0, (-18 - shift) * s),
         Offset(0, (-18 + _l2 - shift) * s), paint);
+    if (rf > 0) {
+      // 다 눕히면 가로 막대 양 끝에 기준선 (세로 막대는 가로 막대 오른쪽 끝에 맞춰져 있다)
+      final g = ((rf - 45) / 6).clamp(0.0, 1.0);
+      canvas.rotate(-pi / 2);
+      for (final x in [-_l1 / 2, _l1 / 2]) {
+        _guide(canvas, Offset(x * s, -48 * s), Offset(x * s, 18 * s), s, g);
+      }
+    }
     canvas.restore();
   }
 }
 
 // ───────────────────────── 화살표 길이 (뮐러-라이어) ─────────────────────────
 
-class ArrowIllusionGame extends TimedMiniGame {
+class ArrowIllusionGame extends TimedMiniGame with _RevealClock {
   int _delayMs = 2500, _steps = 4, _minDiff = 20;
   int _l1 = 100, _l2 = 100; // 날개가 바깥(길어 보임) / 화살촉(짧아 보임)
   double _fin = 0.9; // 날개 각도(라디안)
   bool _firstGo = true;
   double _dry = 0;
-  final _reveal = _Reveal();
+
+  @override
+  double get revealSeconds => _l1 / 90 + 0.4;
+
+  @override
+  String? get answerText => _lengthAnswer('두 선', _l1, _l2);
 
   @override
   String get title => '화살표 길이';
@@ -441,7 +507,7 @@ class ArrowIllusionGame extends TimedMiniGame {
   @override
   void startRound(Random rnd) {
     _dry = 0;
-    _reveal.reset();
+    resetReveal();
     target = _setItems(rnd, first: true);
     timer(_delayMs, progress: true);
   }
@@ -455,14 +521,13 @@ class ArrowIllusionGame extends TimedMiniGame {
 
   @override
   void tick(double dt, Random rnd) {
-    _reveal.markUpdated();
     _dry += dt;
   }
 
   @override
   void render(Canvas canvas, Size size) {
     final s = _unit(size);
-    final rf = _reveal.frames();
+    final rf = revealFrames;
     final comparing = rf > 0;
     final cx = size.width / 2;
     final fin = 40 * s;
@@ -499,18 +564,30 @@ class ArrowIllusionGame extends TimedMiniGame {
     final x2 = cx + offX * s;
     canvas.drawLine(
         Offset(x2, ym + offY * s), Offset(x2, yt + offY * s), shaft);
+    if (comparing) {
+      // 다 내려오면 아래 선 양 끝에 기준선
+      final g = ((rf - _l1 / 3) / 6).clamp(0.0, 1.0);
+      for (final y in [y0, ym]) {
+        _guide(canvas, Offset(cx - 28 * s, y), Offset(cx + 42 * s, y), s, g);
+      }
+    }
   }
 }
 
 // ───────────────────────── 트랙 크기 (폰조 착시) ─────────────────────────
 
-class TracksIllusionGame extends TimedMiniGame {
+class TracksIllusionGame extends TimedMiniGame with _RevealClock {
   int _delayMs = 2000, _steps = 4, _minDiff = 20;
   int _l1 = 100, _l2 = 100; // 좁은 쪽 막대, 넓은 쪽 막대 (원본 단위)
   double _angle = 10; // 도. 프레임당 0.1도씩 돈다.
   double _dry = 0;
   final _color = _ColorDrift();
-  final _reveal = _Reveal();
+
+  @override
+  double get revealSeconds => 1.6;
+
+  @override
+  String? get answerText => _lengthAnswer('두 막대', _l1, _l2);
 
   @override
   String get title => '트랙 크기';
@@ -558,7 +635,7 @@ class TracksIllusionGame extends TimedMiniGame {
   @override
   void startRound(Random rnd) {
     _dry = 0;
-    _reveal.reset();
+    resetReveal();
     target = _setItems(rnd, first: true);
     timer(_delayMs, progress: true);
   }
@@ -572,7 +649,6 @@ class TracksIllusionGame extends TimedMiniGame {
 
   @override
   void tick(double dt, Random rnd) {
-    _reveal.markUpdated();
     _dry += dt;
     _angle = (_angle + 3 * dt) % 360;
     _color.step(dt, rnd);
@@ -581,7 +657,7 @@ class TracksIllusionGame extends TimedMiniGame {
   @override
   void render(Canvas canvas, Size size) {
     final s = _unit(size);
-    final rf = _reveal.frames();
+    final rf = revealFrames;
     final comparing = rf > 0;
 
     canvas.save();
@@ -618,13 +694,20 @@ class TracksIllusionGame extends TimedMiniGame {
     bar.strokeWidth = 15 * s;
     final x2 = (40 - comp) * s;
     canvas.drawLine(Offset(x2, -_l2 / 2 * s), Offset(x2, _l2 / 2 * s), bar);
+    if (comparing) {
+      // 다 끌어오면 가는 막대 양 끝에 기준선
+      final g = ((rf - 40) / 6).clamp(0.0, 1.0);
+      for (final y in [-_l1 / 2, _l1 / 2]) {
+        _guide(canvas, Offset(-78 * s, y * s), Offset(-22 * s, y * s), s, g);
+      }
+    }
     canvas.restore();
   }
 }
 
 // ───────────────────────── 공이 들어갈까 ─────────────────────────
 
-class BallFitsGame extends TimedMiniGame {
+class BallFitsGame extends TimedMiniGame with _RevealClock {
   static const _bMin = 20, _bMax = 200, _bxMax = 100;
 
   int _step = 20, _maxSpeed = 30;
@@ -637,6 +720,12 @@ class BallFitsGame extends TimedMiniGame {
   bool _correct = false;
   Color _ballColor = shapeColors[2];
   double _dry = 0;
+
+  @override
+  double get revealSeconds => 1.4;
+
+  @override
+  String? get answerText => _correct ? '공이 구멍을 통과함' : '공이 구멍에 걸림';
 
   @override
   String get title => '공이 들어갈까';
@@ -724,12 +813,28 @@ class BallFitsGame extends TimedMiniGame {
     if (_by > _bSize + 340) _newBall(rnd, first: false);
   }
 
+  /// 판정 뒤 공의 높이: 걸리면 바닥판 위에 얹히고, 통과하면 끝까지 떨어진다.
+  double _revealY(Size size) {
+    final rf = revealFrames;
+    if (rf <= 0) return _by;
+    final floorTop = size.height / _unit(size) - 40;
+    final rest = floorTop - _bSize;
+    final p = min(1.0, rf / 30);
+    if (_correct) {
+      final end = floorTop + 40 + _bSize;
+      return _by + (max(_by, end) - _by) * p;
+    }
+    final from = min(_by, rest);
+    return from + (rest - from) * p;
+  }
+
   @override
   void render(Canvas canvas, Size size) {
     final s = _unit(size);
     final cx = size.width / 2;
+    final by = _revealY(size);
     canvas.drawCircle(
-        Offset(cx + _bx * s, _by * s), _bSize * s, Paint()..color = _ballColor);
+        Offset(cx + _bx * s, by * s), _bSize * s, Paint()..color = _ballColor);
 
     // 공은 바닥판 뒤로 지나간다 (원본 그리기 순서)
     final floor = Paint()..color = _block;
@@ -742,6 +847,14 @@ class BallFitsGame extends TimedMiniGame {
     if (rightStart < size.width - 10 * s) {
       canvas.drawRect(
           Rect.fromLTRB(rightStart, top, size.width - 10 * s, bottom), floor);
+    }
+    // 판정 뒤: 공 양 끝에서 바닥까지 기준선을 내려 구멍과 견줘 본다
+    final g = (revealFrames / 10).clamp(0.0, 1.0);
+    if (g > 0) {
+      for (final x in [_bx - _bSize, _bx + _bSize]) {
+        _guide(canvas, Offset(cx + x * s, 10 * s), Offset(cx + x * s, bottom),
+            s, g);
+      }
     }
   }
 }

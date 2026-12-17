@@ -1,4 +1,5 @@
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flame/game.dart';
 import 'package:flame_test/flame_test.dart';
@@ -71,6 +72,61 @@ void main() {
       }
     }
   });
+
+  test('모든 모드가 판정 뒤 정답 연출과 정답 글자를 문제없이 그린다', () {
+    for (final m in allModes) {
+      for (final wantTarget in [true, false]) {
+        final g = m.create()..difficulty = 1;
+        final rnd = Random(7);
+        g.init(rnd);
+        g.startRound(rnd);
+        var t = 0.0;
+        while (t < 20 &&
+            !(g.accepting && g.isTarget == wantTarget && t > 0.3)) {
+          g.update(0.02, rnd);
+          t += 0.02;
+        }
+        final answer = g.answerText;
+        if (answer != null) expect(answer.trim(), isNotEmpty, reason: m.id);
+        expect(g.revealSeconds, inInclusiveRange(0, 4), reason: m.id);
+        for (var r = 0.0; r <= g.revealSeconds + 0.3; r += 0.05) {
+          g.reveal(r);
+          final rec = ui.PictureRecorder();
+          final canvas = Canvas(rec);
+          g.render(canvas, const Size(560, 320));
+          g.renderFacing(canvas, const Size(320, 280));
+          rec.endRecording().dispose();
+        }
+      }
+    }
+  });
+
+  testWithGame<ReactorGame>(
+    '정답 연출이 있는 모드는 판정 뒤 연출이 끝날 때까지 기다렸다 넘어간다',
+    () => withOverlays(ReactorGame(GameConfig(
+      players: 2,
+      difficulty: 1,
+      pointsPerRound: 3,
+      modes: [allModes.firstWhere((m) => m.id == 'tbar')],
+    ))),
+    (game) async {
+      game.onBoardTap();
+      for (var i = 0; i < 100; i++) {
+        game.update(0.02);
+        if (game.canStart) game.onBoardTap();
+        if (game.phase == Phase.playing && game.current.accepting) break;
+      }
+      game.onPlayerTap(0);
+      expect(game.phase, Phase.result);
+      final need = 0.5 + 0.3 + game.current.revealSeconds + 1.6;
+      var waited = 0.0;
+      while (game.phase == Phase.result) {
+        game.update(0.02);
+        waited += 0.02;
+      }
+      expect(waited, closeTo(need, 0.05));
+    },
+  );
 
   testWithGame<ReactorGame>(
     '4인 게임이 라운드를 모두 돌고 끝난다',

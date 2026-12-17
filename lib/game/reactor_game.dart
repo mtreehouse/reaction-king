@@ -63,6 +63,13 @@ class Timing {
   /// 한 라운드(모드)에서 누군가 맞힌 정답이 최소 이만큼 나와야 다음 모드로 넘어간다.
   /// 설정한 정답 수가 더 작아도, 시간 제한에 걸려도 이 수는 채운다. (일시정지의 건너뛰기만 예외)
   static const minCorrectPerRound = 3;
+
+  /// 판정 직후 판 전체를 파랑/빨강으로 덮는 시간. 정답 연출이 있는 모드는 그 뒤 색을 걷는다.
+  static const resultFlash = 0.5;
+  static const resultFade = 0.3;
+
+  /// 정답 연출이 끝난 뒤 그대로 보여 주는 시간
+  static const revealHold = 1.6;
   static const modeSoftLimit = 20.0; // 최소 정답을 채운 뒤 이 시간이 지나면 정답 1개 모자라도 넘어감
   static const modeHardLimit = 25.0; // 최소 정답을 채운 뒤 이 시간이 지나면 넘어감
 }
@@ -115,6 +122,17 @@ class ReactorGame extends FlameGame {
   /// 마지막으로 누른 사람과 정답 여부
   int? resultPlayer;
   bool resultCorrect = false;
+
+  /// 이번 판정에서 정답 연출을 하는지, 정답 글자
+  bool _revealing = false;
+  String? _answer;
+
+  double get _resultDuration => _revealing
+      ? Timing.resultFlash +
+          Timing.resultFade +
+          current.revealSeconds +
+          Timing.revealHold
+      : Timing.result * _speed;
 
   /// 라운드 승자 (동점·0점이면 null)
   int? roundWinner;
@@ -329,7 +347,11 @@ class ReactorGame extends FlameGame {
         current.update(dt, rnd);
         _trackTarget();
       case Phase.result:
-        if (phaseTime >= Timing.result * _speed) {
+        if (_revealing) {
+          final t = phaseTime - Timing.resultFlash - Timing.resultFade;
+          if (t >= 0) current.reveal(t);
+        }
+        if (phaseTime >= _resultDuration) {
           if (config.practice && targetsSeen >= config.practiceTargets) {
             _checkPracticeDone();
           } else if (_roundFinished) {
@@ -393,6 +415,10 @@ class ReactorGame extends FlameGame {
       if (config.countLosses) roundProgress++;
     }
     _onset = null;
+    _revealing = current.hasReveal;
+    _answer = _revealing ? current.answerText : null;
+    // 누른 순간부터 판정 화면임을 알린다 (연출 시계는 색이 걷힌 뒤부터 흐른다)
+    if (_revealing) current.reveal(0);
     if (i < buttons.length) {
       buttons[i].feedback(
           correct: resultCorrect, text: resultCorrect ? '+1' : '−1');
@@ -448,11 +474,20 @@ class ReactorGame extends FlameGame {
       canvas.restore();
     }
 
-    // 결과: 판 전체를 득점은 파랑, 실수는 빨강으로
+    // 결과: 판 전체를 득점은 파랑, 실수는 빨강으로.
+    // 정답 연출이 있는 모드는 잠깐 덮었다가 옅은 색과 테두리만 남기고 판을 다시 보여 준다.
     if (phase == Phase.result && resultPlayer != null) {
-      final t = (phaseTime / 0.12).clamp(0.0, 1.0);
-      canvas.drawRect(bd,
-          Paint()..color = (resultCorrect ? _good : _wrong).withValues(alpha: 0.92 * t));
+      final col = resultCorrect ? _good : _wrong;
+      final a = (phaseTime / 0.12).clamp(0.0, 1.0) * (1 - _coverFade * 0.85);
+      canvas.drawRect(bd, Paint()..color = col.withValues(alpha: 0.92 * a));
+      if (_revealing && _coverFade > 0) {
+        canvas.drawRRect(
+            rr.deflate(4),
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 8
+              ..color = col.withValues(alpha: _coverFade));
+      }
     }
 
     // 글자는 각 플레이어 쪽을 향해 한 번씩 (1인 연습은 한 번)
@@ -531,10 +566,19 @@ class ReactorGame extends FlameGame {
     canvas.restore();
   }
 
+  /// 판을 덮은 결과 색을 걷어 낸 정도 (0 = 덮음, 1 = 걷음). 정답 연출이 있는 모드만.
+  double get _coverFade => !_revealing || phase != Phase.result
+      ? 0
+      : ((phaseTime - Timing.resultFlash) / Timing.resultFade).clamp(0.0, 1.0);
+
   void _drawResult(Canvas canvas, Size s) {
     final p = resultPlayer;
     if (p == null) return;
     final c = s.center(Offset.zero);
+    if (_coverFade > 0) {
+      _drawRevealLabels(canvas, s, p);
+      return;
+    }
     final String label;
     if (config.practice) {
       label = resultCorrect ? '득점 +1' : '실수 −1';
@@ -549,6 +593,38 @@ class ReactorGame extends FlameGame {
         center: c + Offset(0, s.height * 0.2), width: 64, height: 8);
     canvas.drawRRect(RRect.fromRectAndRadius(chip, const Radius.circular(4)),
         Paint()..color = AppColors.players[p]);
+    _drawRoundProgress(canvas, s);
+  }
+
+  /// 정답 연출 중: 판 가운데를 비우고, 결과와 정답 글자를 플레이어 쪽 가장자리에 띄운다.
+  void _drawRevealLabels(Canvas canvas, Size s, int p) {
+    final col = resultCorrect ? _good : _wrong;
+    final a = _coverFade;
+    final String label;
+    if (config.practice) {
+      label = resultCorrect ? '득점 +1' : '실수 −1';
+    } else {
+      label = resultCorrect ? 'P${p + 1} 득점 +1' : 'P${p + 1} 실수 −1';
+    }
+    final w = s.width;
+    final h = s.height;
+    // 결과 (작은 띠) — 가장자리 쪽
+    final tag = Rect.fromCenter(
+        center: Offset(w / 2, h - 44), width: min(w * 0.6, 200), height: 30);
+    canvas.drawRRect(RRect.fromRectAndRadius(tag, const Radius.circular(15)),
+        Paint()..color = col.withValues(alpha: 0.95 * a));
+    drawTextFit(canvas, label, tag.deflate(4),
+        maxSize: 16, minSize: 9, color: Colors.white.withValues(alpha: a));
+    // 정답 글자
+    final ans = _answer;
+    if (ans != null && ans.isNotEmpty) {
+      final box = Rect.fromLTRB(w * 0.08, h - 112, w * 0.92, h - 64);
+      canvas.drawRRect(RRect.fromRectAndRadius(box, const Radius.circular(10)),
+          Paint()..color = Colors.black.withValues(alpha: 0.72 * a));
+      drawTextFit(canvas, ans, box.deflate(6),
+          maxSize: 20, minSize: 10,
+          color: const Color(0xFFFFD54F).withValues(alpha: a));
+    }
     _drawRoundProgress(canvas, s);
   }
 

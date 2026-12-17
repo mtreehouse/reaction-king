@@ -56,6 +56,25 @@ abstract class MiniGame {
   /// 다음 문제까지 남은 시간 비율(1→0). null이면 막대를 그리지 않는다.
   /// (원본 timer(ms, true)의 진행 막대)
   double? get progress => null;
+
+  // ───────── 판정 뒤 정답 보여 주기 ─────────
+  // 누군가 누르면 엔진은 판 전체를 파랑/빨강으로 잠깐 번쩍인 뒤,
+  // [hasReveal]인 모드는 색을 걷어 판을 다시 보여 주고 [reveal]로 정답 연출을 돌린다.
+  // 연출이 끝난 뒤에도 잠시 그대로 두었다가 다음 판으로 넘어간다.
+
+  /// 판정 뒤 정답을 맞대어 보여 주는 움직임에 걸리는 시간(초). 0이면 멈춘 화면 그대로.
+  double get revealSeconds => 0;
+
+  /// 판정 뒤 각 플레이어 쪽에 글자로 보여 줄 정답 (예: '가로 120 · 세로 100').
+  /// 판정 순간의 상태로 만든다. null이면 글자 없음.
+  String? get answerText => null;
+
+  /// 판정 화면에서 매 프레임 부른다. [t]는 정답 연출이 시작된 뒤 흐른 초(0부터).
+  /// 누른 순간에도 t = 0으로 한 번 부른다. 이때부터는 [update]가 불리지 않는다.
+  void reveal(double t) {}
+
+  /// 판정 뒤 판을 다시 보여 줄지. 연출이나 정답 글자가 있으면 true.
+  bool get hasReveal => revealSeconds > 0 || answerText != null;
 }
 
 /// 원본의 timer(ms) / timerFinished() 구조를 그대로 옮기기 쉽게 만든 바탕 클래스.
